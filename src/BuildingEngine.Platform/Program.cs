@@ -1,0 +1,101 @@
+using BuildingEngine.Platform.Jobs;
+using BuildingEngine.Platform.Plans;
+using BuildingEngine.Platform.Steps;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Options;
+using Npgsql;
+
+var builder = WebApplication.CreateBuilder(args);
+
+var connectionString = builder.Configuration.GetConnectionString("Platform")
+    ?? throw new InvalidOperationException("ConnectionStrings:Platform is required.");
+builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+builder.Services.AddOptions<JobOptions>().Bind(builder.Configuration.GetSection("Jobs"));
+builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<JobOptions>>().Value);
+builder.Services.AddOptions<ServiceOptions>().Bind(builder.Configuration.GetSection("Services"));
+builder.Services.AddScoped<PlanJobStore>();
+builder.Services.AddSingleton<PlanJobWorker>();
+if (builder.Configuration.GetValue("Jobs:RunWorker", true))
+{
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<PlanJobWorker>());
+}
+
+builder.Services.AddHttpClient<DocumentsClient>((sp, c) =>
+{
+    c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.DocumentsUrl;
+    c.Timeout = TimeSpan.FromMinutes(5);
+});
+builder.Services.AddHttpClient<WallsClient>((sp, c) =>
+{
+    c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.WallsUrl;
+    c.Timeout = TimeSpan.FromMinutes(5);
+});
+
+builder.Services.AddProblemDetails();
+builder.Services.AddOpenApi();
+var maxUpload = builder.Configuration.GetValue("Uploads:MaxBytes", 100L * 1024 * 1024);
+builder.Services.Configure<FormOptions>(o => o.MultipartBodyLengthLimit = maxUpload);
+builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = maxUpload + (1024 * 1024));
+
+var app = builder.Build();
+
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    await scope.ServiceProvider.GetRequiredService<PlanJobStore>().MigrateAsync(CancellationToken.None);
+}
+
+app.UseExceptionHandler();
+app.UseStatusCodePages();
+app.MapOpenApi();
+app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "platform" }));
+
+var plans = app.MapGroup("/api/v1/plans");
+
+// Upload a plan and queue the reading of its walls. Until the scale step exists, the scale is given here.
+plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string scale, [Microsoft.AspNetCore.Mvc.FromForm] int? page,
+    DocumentsClient documents, PlanJobStore jobs, CancellationToken ct) =>
+{
+    if (!Scale.TryParse(scale, out var s))
+    {
+        return Results.Problem("scale must be written as 1:N, for example 1:100.", statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    UploadedDocument document;
+    try
+    {
+        await using var content = file.OpenReadStream();
+        document = await documents.UploadAsync(content, file.FileName, ct);
+    }
+    catch (StepFailedException e) when (e.Permanent)
+    {
+        return Results.Problem(e.Message, statusCode: StatusCodes.Status422UnprocessableEntity, title: "Document rejected");
+    }
+    catch (Exception e) when (e is StepFailedException or HttpRequestException || (e is TaskCanceledException && !ct.IsCancellationRequested))
+    {
+        // The Documents service is down or failed: nothing was queued, the upload can be sent again.
+        return Results.Problem($"The plan could not be stored: {e.Message}", statusCode: StatusCodes.Status503ServiceUnavailable, title: "Documents service unavailable");
+    }
+
+    var pageNumber = page ?? 1;
+    if (pageNumber < 1 || pageNumber > document.PageCount)
+    {
+        return Results.Problem($"The document has {document.PageCount} page(s); page {pageNumber} does not exist.", statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    var job = await jobs.EnqueueAsync(document.Id, document.FileName, pageNumber, s.Denominator, s.MetersPerPoint, ct);
+    return Results.Accepted($"/api/v1/plans/{job.Id}", PlanResponse.From(job));
+}).DisableAntiforgery();
+
+plans.MapGet("/{id:guid}", async (Guid id, PlanJobStore jobs, CancellationToken ct) =>
+    await jobs.GetAsync(id, ct) is { } job ? Results.Ok(PlanResponse.From(job)) : Results.Problem("No such plan.", statusCode: StatusCodes.Status404NotFound));
+
+app.Run();
+
+/// <summary>Entry point, visible to the test projects' WebApplicationFactory.</summary>
+public partial class Program;
+
+namespace BuildingEngine.Platform
+{
+    /// <summary>Names this service's assembly for tests that host several services at once (every service has a Program).</summary>
+    public sealed class PlatformService;
+}

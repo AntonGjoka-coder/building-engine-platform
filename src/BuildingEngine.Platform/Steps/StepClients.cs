@@ -1,0 +1,85 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+
+namespace BuildingEngine.Platform.Steps;
+
+public sealed class ServiceOptions
+{
+    public Uri DocumentsUrl { get; set; } = new("http://localhost:5101");
+
+    public Uri WallsUrl { get; set; } = new("http://localhost:5102");
+}
+
+/// <summary>A step service answered. <see cref="Permanent"/> when it refused the input (4xx): trying again will not help.</summary>
+public sealed class StepFailedException(string message, bool permanent, Exception? inner = null) : Exception(message, inner)
+{
+    public bool Permanent { get; } = permanent;
+}
+
+public sealed record UploadedDocument(Guid Id, string FileName, string Sha256, int PageCount, bool Duplicate);
+
+/// <summary>The Documents service: stores uploads and serves their pages as vector-page v1.</summary>
+public sealed class DocumentsClient(HttpClient http)
+{
+    public async Task<UploadedDocument> UploadAsync(Stream content, string fileName, CancellationToken ct)
+    {
+        using var file = new StreamContent(content);
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        using var form = new MultipartFormDataContent { { file, "file", fileName } };
+        using var response = await http.PostAsync(new Uri("api/v1/documents", UriKind.Relative), form, ct);
+        await StepClient.EnsureSuccessAsync(response, "documents", ct);
+        return (await response.Content.ReadFromJsonAsync<UploadedDocument>(StepClient.Json, ct))!;
+    }
+
+    /// <summary>The page as the Documents service sends it; the platform passes it on without reading it.</summary>
+    public async Task<JsonElement> GetVectorPageAsync(Guid documentId, int page, CancellationToken ct)
+    {
+        using var response = await http.GetAsync(new Uri($"api/v1/documents/{documentId}/pages/{page}/vector", UriKind.Relative), ct);
+        await StepClient.EnsureSuccessAsync(response, "documents", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+}
+
+/// <summary>The Walls service: vector page in, wall-candidates v1 out.</summary>
+public sealed class WallsClient(HttpClient http)
+{
+    public async Task<JsonElement> DetectAsync(JsonElement vectorPage, double metersPerPoint, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/walls/detect", UriKind.Relative), new { page = vectorPage, metersPerPoint }, StepClient.Json, ct);
+        await StepClient.EnsureSuccessAsync(response, "walls", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+}
+
+internal static class StepClient
+{
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public static async Task EnsureSuccessAsync(HttpResponseMessage response, string service, CancellationToken ct)
+    {
+        if (response.IsSuccessStatusCode)
+        {
+            return;
+        }
+
+        var detail = await ReadDetailAsync(response, ct);
+        var permanent = (int)response.StatusCode is >= 400 and < 500
+            && response.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests);
+        throw new StepFailedException($"The {service} service answered {(int)response.StatusCode}: {detail}", permanent);
+    }
+
+    private static async Task<string> ReadDetailAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            return problem.RootElement.TryGetProperty("detail", out var d) && d.GetString() is { Length: > 0 } detail ? detail : response.ReasonPhrase ?? "error";
+        }
+        catch (JsonException)
+        {
+            return response.ReasonPhrase ?? "error";
+        }
+    }
+}
