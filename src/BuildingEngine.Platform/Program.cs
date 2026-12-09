@@ -15,6 +15,7 @@ builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<JobOptions>>(
 builder.Services.AddOptions<ServiceOptions>().Bind(builder.Configuration.GetSection("Services"));
 builder.Services.AddScoped<PlanJobStore>();
 builder.Services.AddScoped<LessonStore>();
+builder.Services.AddScoped<FixtureLessonStore>();
 builder.Services.AddSingleton<PlanJobWorker>();
 if (builder.Configuration.GetValue("Jobs:RunWorker", true))
 {
@@ -50,6 +51,11 @@ builder.Services.AddHttpClient<ScaleClient>((sp, c) =>
 builder.Services.AddHttpClient<RoomTypesClient>((sp, c) =>
 {
     c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.RoomTypesUrl;
+    c.Timeout = TimeSpan.FromMinutes(5);
+});
+builder.Services.AddHttpClient<FixturesClient>((sp, c) =>
+{
+    c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.FixturesUrl;
     c.Timeout = TimeSpan.FromMinutes(5);
 });
 builder.Services.AddHttpClient<BuildingClient>((sp, c) =>
@@ -173,6 +179,35 @@ plans.MapPut("/{id:guid}/rooms/{roomId:int}/type", async (Guid id, int roomId, S
     return Results.Ok(PlanResponse.From(updated));
 });
 
+// The architect's fixtures: every fixture of the plan as they left it (added, moved, turned, retyped, deleted). The
+// model is built again with them; detected fixtures they retyped, confirmed or deleted become lessons for later plans.
+plans.MapPut("/{id:guid}/fixtures", async (Guid id, SetFixturesRequest request, PlanJobStore jobs, FixtureLessonStore lessons, FixturesClient fixturesService, CancellationToken ct) =>
+{
+    if (await jobs.GetAsync(id, ct) is not { } job)
+    {
+        return Results.Problem("No such plan.", statusCode: StatusCodes.Status404NotFound);
+    }
+
+    if (job.Fixtures is not { } stored || job.Status is not (PlanJobStatus.Succeeded or PlanJobStatus.Failed))
+    {
+        return Results.Problem("The plan's fixtures are not read yet; edit them once it stops.", statusCode: StatusCodes.Status409Conflict);
+    }
+
+    var catalog = await fixturesService.CatalogAsync(ct);
+    if (FixtureCorrection.Apply(stored, request.Fixtures ?? [], catalog, out var problem) is not { } corrected)
+    {
+        return Results.Problem(problem, statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (await jobs.CorrectFixturesAsync(id, corrected.Fixtures, ct) is not { } updated)
+    {
+        return Results.Problem("The plan is being read now; edit the fixtures once it stops.", statusCode: StatusCodes.Status409Conflict);
+    }
+
+    await lessons.AddAsync(corrected.Lessons.Select(l => (l.Signature, l.Code, l.Type)), id, ct);
+    return Results.Ok(PlanResponse.From(updated));
+});
+
 // The plan's model as a 3D file (binary glTF), made by the Building service from the stored model.
 plans.MapGet("/{id:guid}/model.glb", async (Guid id, PlanJobStore jobs, BuildingClient building, CancellationToken ct) =>
 {
@@ -195,6 +230,13 @@ plans.MapGet("/{id:guid}", async (Guid id, PlanJobStore jobs, CancellationToken 
 // What the room-type step has learned from the architect, newest first.
 app.MapGet("/api/v1/lessons", async (LessonStore lessons, CancellationToken ct) =>
     Results.Ok((await lessons.ListAsync(ct)).Reverse()));
+
+// What the Fixtures step has learned from the architect, newest first.
+app.MapGet("/api/v1/fixture-lessons", async (FixtureLessonStore lessons, CancellationToken ct) =>
+    Results.Ok((await lessons.ListAsync(ct)).Reverse()));
+
+// The fixture types with their category and usual size, from the Fixtures service.
+app.MapGet("/api/v1/fixture-types", async (FixturesClient fixtures, CancellationToken ct) => Results.Ok(await fixtures.CatalogAsync(ct)));
 
 app.Run();
 

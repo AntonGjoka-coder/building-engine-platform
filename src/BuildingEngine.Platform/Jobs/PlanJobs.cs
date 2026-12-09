@@ -39,6 +39,7 @@ public enum PlanStep
     Openings,
     Rooms,
     RoomTypes,
+    Fixtures,
     Model,
 }
 
@@ -75,6 +76,7 @@ public sealed record PlanJob(
     JsonElement? Openings,
     JsonElement? Rooms,
     JsonElement? RoomTypes,
+    JsonElement? Fixtures,
     JsonElement? Model,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
@@ -121,10 +123,20 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             plan_id    uuid,
             created_at timestamptz NOT NULL DEFAULT now()
         );
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS fixtures jsonb;
+        CREATE TABLE IF NOT EXISTS fixture_lessons (
+            id         uuid PRIMARY KEY,
+            signature  text,
+            code       text,
+            type       text NOT NULL,
+            plan_id    uuid,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            CHECK ((signature IS NULL) <> (code IS NULL))
+        );
         ALTER TABLE plan_jobs ADD CONSTRAINT plan_jobs_status_check CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'needs_scale'));
         """;
 
-    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, attempts, error, scale, walls, openings, rooms, room_types, model, created_at, updated_at";
+    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, attempts, error, scale, walls, openings, rooms, room_types, fixtures, model, created_at, updated_at";
 
     public async Task MigrateAsync(CancellationToken ct)
     {
@@ -183,6 +195,7 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             PlanStep.Openings => "openings",
             PlanStep.Rooms => "rooms",
             PlanStep.RoomTypes => "room_types",
+            PlanStep.Fixtures => "fixtures",
             PlanStep.Model => "model",
             _ => throw new ArgumentOutOfRangeException(nameof(step)),
         };
@@ -225,7 +238,7 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         await using var command = db.CreateCommand($"""
             UPDATE plan_jobs
             SET scale_denominator = $2, meters_per_point = $3, scale_source = 'architect', status = 'queued', attempts = 0,
-                run_after = now(), lease_until = NULL, error = NULL, walls = NULL, openings = NULL, rooms = NULL, room_types = NULL, model = NULL, updated_at = now()
+                run_after = now(), lease_until = NULL, error = NULL, walls = NULL, openings = NULL, rooms = NULL, room_types = NULL, fixtures = NULL, model = NULL, updated_at = now()
             WHERE id = $1 AND status <> 'running'
             RETURNING {Columns}
             """);
@@ -257,6 +270,23 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             """);
         command.Parameters.Add(new() { Value = id });
         command.Parameters.Add(new() { Value = roomTypes.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
+        return await ReadAsync(command, ct);
+    }
+
+    /// <summary>
+    /// The architect's fixtures (added, moved, turned, retyped, deleted) replace the step's answer and the model is built
+    /// again from them. Refused (null) while a worker runs the job or before the fixtures exist.
+    /// </summary>
+    public async Task<PlanJob?> CorrectFixturesAsync(Guid id, JsonElement fixtures, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand($"""
+            UPDATE plan_jobs
+            SET fixtures = $2, model = NULL, status = 'queued', attempts = 0, run_after = now(), lease_until = NULL, error = NULL, updated_at = now()
+            WHERE id = $1 AND status IN ('succeeded', 'failed') AND fixtures IS NOT NULL
+            RETURNING {Columns}
+            """);
+        command.Parameters.Add(new() { Value = id });
+        command.Parameters.Add(new() { Value = fixtures.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
         return await ReadAsync(command, ct);
     }
 
@@ -336,8 +366,9 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             await Json(13),
             await Json(14),
             await Json(15),
-            reader.GetFieldValue<DateTimeOffset>(16),
-            reader.GetFieldValue<DateTimeOffset>(17));
+            await Json(16),
+            reader.GetFieldValue<DateTimeOffset>(17),
+            reader.GetFieldValue<DateTimeOffset>(18));
     }
 
     public static string StatusName(PlanJobStatus status) => status == PlanJobStatus.NeedsScale ? "needs_scale" : status.ToString().ToLowerInvariant();

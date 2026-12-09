@@ -5,7 +5,7 @@ namespace BuildingEngine.Platform.Jobs;
 
 /// <summary>
 /// Runs plan jobs: fetch the page from Documents, read its scale (Scale), then run Walls, Openings, Rooms, RoomTypes
-/// (with the architect's lessons) and Building in order, each with the answers of the steps before it. Each answer is stored as it comes, so a retry skips the steps already
+/// and Fixtures (each with the architect's lessons) and Building in order, each with the answers of the steps before it. Each answer is stored as it comes, so a retry skips the steps already
 /// done. A scale given with the upload (or by the architect) wins over the page's; when there is none and the page's
 /// cannot be read, the job waits for the architect.
 /// </summary>
@@ -96,7 +96,13 @@ public sealed partial class PlanJobWorker(IServiceScopeFactory scopes, JobOption
                 var lessons = await services.GetRequiredService<LessonStore>().ListAsync(ct);
                 return await services.GetRequiredService<RoomTypesClient>().ClassifyAsync(rooms, lessons.Select(l => (object)new { label = l.Label, type = l.Type }), ct);
             });
-            await Step(PlanStep.Model, job.Model, () => services.GetRequiredService<BuildingClient>().AssembleAsync(walls, openings, rooms, roomTypes, ct));
+            var fixtures = await Step(PlanStep.Fixtures, job.Fixtures, async () =>
+            {
+                var lessons = await services.GetRequiredService<FixtureLessonStore>().ListAsync(ct);
+                return await services.GetRequiredService<FixturesClient>().DetectAsync(page, rooms, walls, roomTypes,
+                    lessons.Select(l => (object)new { signature = l.Signature, code = l.Code, type = l.Type }), ct);
+            });
+            await Step(PlanStep.Model, job.Model, () => services.GetRequiredService<BuildingClient>().AssembleAsync(walls, openings, rooms, roomTypes, fixtures, ct));
             await store.SucceedAsync(job.Id, ct);
             LogSucceeded(logger, job.Id, job.Attempts);
         }

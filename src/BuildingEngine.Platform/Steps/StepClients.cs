@@ -20,6 +20,8 @@ public sealed class ServiceOptions
     public Uri RoomTypesUrl { get; set; } = new("http://localhost:5106");
 
     public Uri BuildingUrl { get; set; } = new("http://localhost:5107");
+
+    public Uri FixturesUrl { get; set; } = new("http://localhost:5108");
 }
 
 /// <summary>A step service answered. <see cref="Permanent"/> when it refused the input (4xx): trying again will not help.</summary>
@@ -107,12 +109,31 @@ public sealed class RoomTypesClient(HttpClient http)
     }
 }
 
+/// <summary>The Fixtures service: page, rooms, walls, room types and the architect's lessons in, fixture-candidates v1 out.</summary>
+public sealed class FixturesClient(HttpClient http)
+{
+    public async Task<JsonElement> DetectAsync(JsonElement vectorPage, JsonElement rooms, JsonElement walls, JsonElement roomTypes, IEnumerable<object> lessons, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/fixtures/detect", UriKind.Relative), new { page = vectorPage, rooms, walls, roomTypes, lessons }, StepClient.Json, ct);
+        await StepClient.EnsureSuccessAsync(response, "fixtures", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+
+    /// <summary>The fixture types with their category and usual size.</summary>
+    public async Task<JsonElement> CatalogAsync(CancellationToken ct)
+    {
+        using var response = await http.GetAsync(new Uri("api/v1/fixtures/catalog", UriKind.Relative), ct);
+        await StepClient.EnsureSuccessAsync(response, "fixtures", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+}
+
 /// <summary>The Building service: the steps' answers in, building-model v1 out; a model in, a 3D file (binary glTF) out.</summary>
 public sealed class BuildingClient(HttpClient http)
 {
-    public async Task<JsonElement> AssembleAsync(JsonElement walls, JsonElement openings, JsonElement rooms, JsonElement roomTypes, CancellationToken ct)
+    public async Task<JsonElement> AssembleAsync(JsonElement walls, JsonElement openings, JsonElement rooms, JsonElement roomTypes, JsonElement? fixtures, CancellationToken ct)
     {
-        using var response = await http.PostAsJsonAsync(new Uri("api/v1/building/assemble", UriKind.Relative), new { walls, openings, rooms, roomTypes }, StepClient.Json, ct);
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/building/assemble", UriKind.Relative), new { walls, openings, rooms, roomTypes, fixtures }, StepClient.Json, ct);
         await StepClient.EnsureSuccessAsync(response, "building", ct);
         return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
     }

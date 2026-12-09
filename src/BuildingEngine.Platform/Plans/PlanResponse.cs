@@ -6,8 +6,8 @@ namespace BuildingEngine.Platform.Plans;
 /// <summary>
 /// A plan as the editor sees it: the job's state, the scale it measures with and where that came from (given, page or
 /// architect), and each step's answer as soon as it has one: scaleReading (scale-resolution v1), walls
-/// (wall-candidates v1), openings (opening-candidates v1), rooms (room-candidates v1), roomTypes (room-types v1) and
-/// model (building-model v1).
+/// (wall-candidates v1), openings (opening-candidates v1), rooms (room-candidates v1), roomTypes (room-types v1),
+/// fixtures (fixture-candidates v1) and model (building-model v1).
 /// </summary>
 public sealed record PlanResponse(
     Guid Id,
@@ -25,6 +25,7 @@ public sealed record PlanResponse(
     JsonElement? Openings,
     JsonElement? Rooms,
     JsonElement? RoomTypes,
+    JsonElement? Fixtures,
     JsonElement? Model,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt)
@@ -33,7 +34,7 @@ public sealed record PlanResponse(
     {
         ArgumentNullException.ThrowIfNull(job);
         return new PlanResponse(job.Id, PlanJobStore.StatusName(job.Status), job.DocumentId, job.FileName, job.Page,
-            job.ScaleDenominator is { } n ? new Scale(n).ToString() : null, job.MetersPerPoint, job.ScaleSource, job.Attempts, job.Error, job.ScaleReading, job.Walls, job.Openings, job.Rooms, job.RoomTypes, job.Model, job.CreatedAt, job.UpdatedAt);
+            job.ScaleDenominator is { } n ? new Scale(n).ToString() : null, job.MetersPerPoint, job.ScaleSource, job.Attempts, job.Error, job.ScaleReading, job.Walls, job.Openings, job.Rooms, job.RoomTypes, job.Fixtures, job.Model, job.CreatedAt, job.UpdatedAt);
     }
 }
 

@@ -29,6 +29,9 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         /// <summary>The lessons each RoomTypes request carried.</summary>
         public List<JsonArray> LessonsSent { get; } = [];
 
+        /// <summary>The lessons each Fixtures request carried.</summary>
+        public List<JsonArray> FixtureLessonsSent { get; } = [];
+
         public int PageCount { get; set; } = 1;
 
         /// <summary>The scale the page shows, or null when the Scale service cannot read one.</summary>
@@ -64,6 +67,17 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("glTF"u8.ToArray()) };
             }
 
+            if (path == "/api/v1/fixtures/catalog")
+            {
+                return Json(HttpStatusCode.OK, new object[]
+                {
+                    new { type = "toilet", category = "sanitary", width = 0.38, depth = 0.65, height = 0.8, elevation = 0.0, mount = "floor" },
+                    new { type = "bidet", category = "sanitary", width = 0.38, depth = 0.55, height = 0.4, elevation = 0.0, mount = "floor" },
+                    new { type = "fridge", category = "kitchen", width = 0.6, depth = 0.65, height = 1.85, elevation = 0.0, mount = "floor" },
+                    new { type = "light", category = "electrical", width = 0.3, depth = 0.3, height = 0.08, elevation = 0.0, mount = "ceiling" },
+                });
+            }
+
             if (path.EndsWith("/vector", StringComparison.Ordinal))
             {
                 return Json(HttpStatusCode.OK, new { number = 1, width = 100, height = 100, rotation = 0, layers = Array.Empty<string>(), segments = Array.Empty<int[]>(), texts = Array.Empty<object[]>() });
@@ -94,10 +108,32 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
                         rooms = new[] { new { roomId = 1, type = (string?)null, source = (string?)null, label = (string?)null, confidence = 0.0, needsReview = true, evidence = "No name." } },
                         notes = new[] { "canned room types" },
                     });
-                case "building":
-                    // Building gets every answer, the room types as the architect last left them.
+                case "fixtures":
+                    lock (FixtureLessonsSent)
+                    {
+                        FixtureLessonsSent.Add(body!["lessons"]!.AsArray());
+                    }
+
+                    // Fixtures gets the page, the rooms, the walls and the room types.
                     Assert.Equal("canned rooms", body!["rooms"]!["notes"]![0]!.GetValue<string>());
-                    return Json(HttpStatusCode.OK, new { frame = new { }, floors = new[] { new { roomTypes = body["roomTypes"] } }, notes = new[] { "canned model" } });
+                    Assert.Equal("canned", body["walls"]!["notes"]![0]!.GetValue<string>());
+                    Assert.Equal("canned room types", body["roomTypes"]!["notes"]![0]!.GetValue<string>());
+                    Assert.NotNull(body["page"]!["segments"]);
+                    return Json(HttpStatusCode.OK, new
+                    {
+                        metersPerPoint = 0.035,
+                        fixtures = new object[]
+                        {
+                            CannedFixture(1, "toilet", "size", "AB12", null, 0.4),
+                            CannedFixture(2, "fridge", "dictionary", "CD34", "FRIGO", 0.85),
+                            CannedFixture(3, null, null, "EF56", null, 0),
+                        },
+                        notes = new[] { "canned fixtures" },
+                    });
+                case "building":
+                    // Building gets every answer, the room types and fixtures as the architect last left them.
+                    Assert.Equal("canned rooms", body!["rooms"]!["notes"]![0]!.GetValue<string>());
+                    return Json(HttpStatusCode.OK, new { frame = new { }, floors = new[] { new { roomTypes = body["roomTypes"], fixtures = body["fixtures"] } }, notes = new[] { "canned model" } });
                 case "rooms":
                     // Rooms gets the walls and the openings.
                     Assert.Equal("canned", body!["walls"]!["notes"]![0]!.GetValue<string>());
@@ -113,6 +149,13 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         }
 
         private static HttpResponseMessage Json(HttpStatusCode status, object body) => new(status) { Content = JsonContent.Create(body) };
+
+        private static object CannedFixture(int id, string? type, string? source, string signature, string? label, double confidence) => new
+        {
+            id, type, category = type is null ? null : type == "fridge" ? "kitchen" : "sanitary", roomId = 1, position = new { x = 10.0 * id, y = 20.0 },
+            facing = 90.0, width = 0.4, depth = 0.6, height = 0.8, elevation = 0.0, mount = "floor", source, label, signature, confidence,
+            needsReview = source != "dictionary", evidence = "canned",
+        };
     }
 
     private WebApplicationFactory<Program> Platform(FakeSteps steps, bool runWorker = false) => new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
@@ -128,6 +171,7 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         b.UseSetting("Services:ScaleUrl", "http://scale/");
         b.UseSetting("Services:RoomTypesUrl", "http://roomtypes/");
         b.UseSetting("Services:BuildingUrl", "http://building/");
+        b.UseSetting("Services:FixturesUrl", "http://fixtures/");
         b.ConfigureServices(s =>
         {
             s.AddHttpClient<DocumentsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
@@ -137,6 +181,7 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
             s.AddHttpClient<ScaleClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<RoomTypesClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<BuildingClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
+            s.AddHttpClient<FixturesClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
         });
     });
 
@@ -188,13 +233,15 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Equal("canned openings", plan["openings"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal("canned rooms", plan["rooms"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal("canned room types", plan["roomTypes"]!["notes"]![0]!.GetValue<string>());
+        Assert.Equal("canned fixtures", plan["fixtures"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal("canned model", plan["model"]!["notes"]![0]!.GetValue<string>());
+        Assert.Equal(3, plan["model"]!["floors"]![0]!["fixtures"]!["fixtures"]!.AsArray().Count);
         Assert.Equal(
             [
                 "POST documents/api/v1/documents", $"GET documents/api/v1/documents/{DocumentId}/pages/1/vector", "POST scale/api/v1/scale/resolve",
                 "POST walls/api/v1/walls/detect",
                 "POST openings/api/v1/openings/classify", "POST rooms/api/v1/rooms/detect",
-                "POST roomtypes/api/v1/room-types/classify", "POST building/api/v1/building/assemble",
+                "POST roomtypes/api/v1/room-types/classify", "POST fixtures/api/v1/fixtures/detect", "POST building/api/v1/building/assemble",
             ],
             steps.Calls);
     }
@@ -448,6 +495,67 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
 
         var lessons = await client.GetFromJsonAsync<JsonArray>("/api/v1/lessons");
         Assert.Contains(lessons!, l => l!["label"]!.GetValue<string>() == "Dhoma prindërve" && l["planId"]!.GetValue<Guid>() == first);
+    }
+
+    [Fact]
+    public async Task The_architect_edits_the_fixtures_the_model_is_built_again_and_later_plans_learn_from_it()
+    {
+        var steps = new FakeSteps();
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var worker = platform.Services.GetRequiredService<PlanJobWorker>();
+        var first = (await Post(client, "1:100", HttpStatusCode.Accepted))["id"]!.GetValue<Guid>();
+        object[] Edit(params object[] fixtures) => fixtures;
+
+        // Not while the plan is being read.
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/fixtures", new { fixtures = Edit() })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/fixtures",
+            new { fixtures = Edit(new { id = 1, type = "spaceship", position = new { x = 1, y = 1 } }) })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/fixtures",
+            new { fixtures = Edit(new { id = 9, type = "toilet", position = new { x = 1, y = 1 } }) })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync($"/api/v1/plans/{Guid.NewGuid()}/fixtures", new { fixtures = Edit() })).StatusCode);
+
+        // The toilet becomes a bidet, the fridge is moved and turned, the unnamed drawing is deleted, a light is added.
+        var edited = await client.PutAsJsonAsync($"/api/v1/plans/{first}/fixtures", new
+        {
+            fixtures = Edit(
+                new { id = 1, type = "bidet", position = new { x = 10, y = 20 } },
+                new { id = 2, type = "fridge", position = new { x = 55, y = 25 }, facing = -90 },
+                new { type = "light", position = new { x = 70, y = 70 }, roomId = 1 }),
+        });
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+
+        var plan = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{first}");
+        Assert.Equal("succeeded", plan!["status"]!.GetValue<string>());
+        var fixtures = plan["fixtures"]!["fixtures"]!.AsArray();
+        Assert.Equal([1, 2, 4], fixtures.Select(f => f!["id"]!.GetValue<int>()));
+        var bidet = fixtures[0]!;
+        Assert.Equal(("bidet", "architect", false, 0.4), (bidet["type"]!.GetValue<string>(), bidet["source"]!.GetValue<string>(), bidet["needsReview"]!.GetValue<bool>(), bidet["height"]!.GetValue<double>()));
+        Assert.Equal((55.0, 270.0, "architect"), (fixtures[1]!["position"]!["x"]!.GetValue<double>(), fixtures[1]!["facing"]!.GetValue<double>(), fixtures[1]!["source"]!.GetValue<string>()));
+        Assert.Equal(("light", "ceiling", 0.3, 1), (fixtures[2]!["type"]!.GetValue<string>(), fixtures[2]!["mount"]!.GetValue<string>(), fixtures[2]!["width"]!.GetValue<double>(), fixtures[2]!["roomId"]!.GetValue<int>()));
+        Assert.Equal(3, plan["model"]!["floors"]![0]!["fixtures"]!["fixtures"]!.AsArray().Count);
+
+        // Only the model was built again.
+        Assert.Single(steps.Calls, c => c.StartsWith("POST fixtures", StringComparison.Ordinal));
+        Assert.Equal(2, steps.Calls.Count(c => c.StartsWith("POST building", StringComparison.Ordinal)));
+
+        // Sending the list back unchanged changes nothing; the fridge stays as the architect left it.
+        var again = await client.PutAsJsonAsync($"/api/v1/plans/{first}/fixtures", new { fixtures = fixtures.Select(f => new { id = f!["id"]!.GetValue<int>(), type = f["type"]!.GetValue<string>(), position = f["position"] }).ToArray() });
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+
+        // The next plan sends what was learned: the retyped drawing and the deleted one, by signature. The moved fridge teaches nothing.
+        await worker.RunOneAsync(CancellationToken.None);
+        await Post(client, "1:100", HttpStatusCode.Accepted);
+        await worker.RunOneAsync(CancellationToken.None);
+        Assert.Empty(steps.FixtureLessonsSent[0]);
+        Assert.Equal([("AB12", "bidet"), ("EF56", "none")], steps.FixtureLessonsSent[1].Select(l => (l!["signature"]!.GetValue<string>(), l["type"]!.GetValue<string>())).Order());
+
+        var lessons = await client.GetFromJsonAsync<JsonArray>("/api/v1/fixture-lessons");
+        Assert.Equal(2, lessons!.Count);
+        var types = await client.GetFromJsonAsync<JsonArray>("/api/v1/fixture-types");
+        Assert.Equal(4, types!.Count);
     }
 
     [Fact]
