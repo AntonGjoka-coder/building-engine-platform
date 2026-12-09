@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace BuildingEngine.Platform.Plans;
 
-/// <summary>A drawing scale 1:N. Until the scale step exists, the person uploading a plan gives it.</summary>
+/// <summary>A drawing scale 1:N, as given with an upload or by the architect.</summary>
 public readonly record struct Scale(int Denominator)
 {
     private const double MetersPerInch = 0.0254;
@@ -37,3 +37,6 @@ public readonly record struct Scale(int Denominator)
         return false;
     }
 }
+
+/// <summary>Body of <c>PUT /api/v1/plans/{id}/scale</c>.</summary>
+public sealed record SetScaleRequest(string? Scale);

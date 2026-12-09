@@ -14,6 +14,8 @@ public sealed class ServiceOptions
     public Uri OpeningsUrl { get; set; } = new("http://localhost:5103");
 
     public Uri RoomsUrl { get; set; } = new("http://localhost:5104");
+
+    public Uri ScaleUrl { get; set; } = new("http://localhost:5105");
 }
 
 /// <summary>A step service answered. <see cref="Permanent"/> when it refused the input (4xx): trying again will not help.</summary>
@@ -42,6 +44,17 @@ public sealed class DocumentsClient(HttpClient http)
     {
         using var response = await http.GetAsync(new Uri($"api/v1/documents/{documentId}/pages/{page}/vector", UriKind.Relative), ct);
         await StepClient.EnsureSuccessAsync(response, "documents", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+}
+
+/// <summary>The Scale service: vector page in, scale-resolution v1 out.</summary>
+public sealed class ScaleClient(HttpClient http)
+{
+    public async Task<JsonElement> ResolveAsync(JsonElement vectorPage, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/scale/resolve", UriKind.Relative), new { page = vectorPage }, StepClient.Json, ct);
+        await StepClient.EnsureSuccessAsync(response, "scale", ct);
         return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
     }
 }

@@ -28,6 +28,9 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
 
         public int PageCount { get; set; } = 1;
 
+        /// <summary>The scale the page shows, or null when the Scale service cannot read one.</summary>
+        public int? PageScale { get; set; } = 50;
+
         public bool DocumentsDown { get; set; }
 
         public List<string> Calls { get; } = [];
@@ -59,6 +62,10 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
             var body = await request.Content!.ReadFromJsonAsync<JsonObject>(cancellationToken);
             switch (request.RequestUri.Host)
             {
+                case "scale":
+                    return Json(HttpStatusCode.OK, PageScale is { } ratio
+                        ? new { outcome = "established", ratio, scale = $"1:{ratio}", metersPerPoint = ratio * 0.0254 / 72, issue = (string?)null }
+                        : new { outcome = "unresolved", ratio = (int?)null, scale = (string?)null, metersPerPoint = (double?)null, issue = (string?)"No scale note." });
                 case "openings":
                     // Openings gets the walls Walls answered.
                     Assert.Equal("canned", body!["walls"]!["notes"]![0]!.GetValue<string>());
@@ -92,12 +99,14 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         b.UseSetting("Services:WallsUrl", "http://walls/");
         b.UseSetting("Services:OpeningsUrl", "http://openings/");
         b.UseSetting("Services:RoomsUrl", "http://rooms/");
+        b.UseSetting("Services:ScaleUrl", "http://scale/");
         b.ConfigureServices(s =>
         {
             s.AddHttpClient<DocumentsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<WallsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<OpeningsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<RoomsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
+            s.AddHttpClient<ScaleClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
         });
     });
 
@@ -105,7 +114,12 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
     {
         var file = new ByteArrayContent("%PDF-1.7"u8.ToArray());
         file.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
-        var form = new MultipartFormDataContent { { file, "file", "flat.pdf" }, { new StringContent(scale), "scale" } };
+        var form = new MultipartFormDataContent { { file, "file", "flat.pdf" } };
+        if (scale.Length > 0)
+        {
+            form.Add(new StringContent(scale), "scale");
+        }
+
         if (page is { } p)
         {
             form.Add(new StringContent(p.ToString(System.Globalization.CultureInfo.InvariantCulture)), "page");
@@ -139,11 +153,14 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Equal("succeeded", plan!["status"]!.GetValue<string>());
         Assert.Equal("canned", plan["walls"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal(0.035278, plan["walls"]!["metersPerPoint"]!.GetValue<double>(), 6);
+        Assert.Equal("given", plan["scaleSource"]!.GetValue<string>());
+        Assert.Equal("1:50", plan["scaleReading"]!["scale"]!.GetValue<string>());
         Assert.Equal("canned openings", plan["openings"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal("canned rooms", plan["rooms"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal(
             [
-                "POST documents/api/v1/documents", $"GET documents/api/v1/documents/{DocumentId}/pages/1/vector", "POST walls/api/v1/walls/detect",
+                "POST documents/api/v1/documents", $"GET documents/api/v1/documents/{DocumentId}/pages/1/vector", "POST scale/api/v1/scale/resolve",
+                "POST walls/api/v1/walls/detect",
                 "POST openings/api/v1/openings/classify", "POST rooms/api/v1/rooms/detect",
             ],
             steps.Calls);
@@ -288,5 +305,75 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
 
         Assert.Equal(6, ran.Count(r => r));
         Assert.Equal(6, steps.Calls.Count(c => c.StartsWith("POST walls", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Without_a_scale_the_pages_own_is_used()
+    {
+        var steps = new FakeSteps { PageScale = 50 };
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+
+        var queued = await Post(client, string.Empty, HttpStatusCode.Accepted);
+        Assert.Null(queued["scale"]);
+        await platform.Services.GetRequiredService<PlanJobWorker>().RunOneAsync(CancellationToken.None);
+
+        var plan = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{queued["id"]}");
+        Assert.Equal("succeeded", plan!["status"]!.GetValue<string>());
+        Assert.Equal("1:50", plan["scale"]!.GetValue<string>());
+        Assert.Equal("page", plan["scaleSource"]!.GetValue<string>());
+        Assert.Equal(0.017639, plan["walls"]!["metersPerPoint"]!.GetValue<double>(), 6);
+    }
+
+    [Fact]
+    public async Task A_page_without_a_readable_scale_waits_for_the_architect_and_goes_on_with_theirs()
+    {
+        var steps = new FakeSteps { PageScale = null };
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var worker = platform.Services.GetRequiredService<PlanJobWorker>();
+        var id = (await Post(client, string.Empty, HttpStatusCode.Accepted))["id"]!.GetValue<Guid>();
+
+        await worker.RunOneAsync(CancellationToken.None);
+        var waiting = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{id}");
+        Assert.Equal("needs_scale", waiting!["status"]!.GetValue<string>());
+        Assert.Contains("No scale note.", waiting["error"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Null(waiting["walls"]);
+        Assert.False(await worker.RunOneAsync(CancellationToken.None));
+
+        var bad = await client.PutAsJsonAsync($"/api/v1/plans/{id}/scale", new { scale = "2:1" });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        var given = await client.PutAsJsonAsync($"/api/v1/plans/{id}/scale", new { scale = "1:100" });
+        Assert.Equal(HttpStatusCode.OK, given.StatusCode);
+
+        Assert.True(await worker.RunOneAsync(CancellationToken.None));
+        var done = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{id}");
+        Assert.Equal("succeeded", done!["status"]!.GetValue<string>());
+        Assert.Equal("architect", done["scaleSource"]!.GetValue<string>());
+        Assert.Equal(0.035278, done["walls"]!["metersPerPoint"]!.GetValue<double>(), 6);
+        Assert.Single(steps.Calls, c => c.StartsWith("POST scale", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Correcting_the_scale_reads_the_plan_again_with_it()
+    {
+        var steps = new FakeSteps { PageScale = 50 };
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var worker = platform.Services.GetRequiredService<PlanJobWorker>();
+        var id = (await Post(client, string.Empty, HttpStatusCode.Accepted))["id"]!.GetValue<Guid>();
+        await worker.RunOneAsync(CancellationToken.None);
+
+        var corrected = await client.PutAsJsonAsync($"/api/v1/plans/{id}/scale", new { scale = "1:20" });
+        var requeued = await corrected.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("queued", requeued!["status"]!.GetValue<string>());
+        Assert.Null(requeued["walls"]);
+        await worker.RunOneAsync(CancellationToken.None);
+
+        var done = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{id}");
+        Assert.Equal("1:20", done!["scale"]!.GetValue<string>());
+        Assert.Equal(0.007056, done["walls"]!["metersPerPoint"]!.GetValue<double>(), 6);
+        Assert.Equal(2, steps.Calls.Count(c => c.StartsWith("POST walls", StringComparison.Ordinal)));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync($"/api/v1/plans/{Guid.NewGuid()}/scale", new { scale = "1:20" })).StatusCode);
     }
 }

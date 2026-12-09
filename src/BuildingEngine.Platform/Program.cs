@@ -41,6 +41,11 @@ builder.Services.AddHttpClient<RoomsClient>((sp, c) =>
     c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.RoomsUrl;
     c.Timeout = TimeSpan.FromMinutes(5);
 });
+builder.Services.AddHttpClient<ScaleClient>((sp, c) =>
+{
+    c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.ScaleUrl;
+    c.Timeout = TimeSpan.FromMinutes(5);
+});
 
 builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi();
@@ -62,13 +67,19 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "platform"
 
 var plans = app.MapGroup("/api/v1/plans");
 
-// Upload a plan and queue its reading (walls, openings, rooms). Until the scale step exists, the scale is given here.
-plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string scale, [Microsoft.AspNetCore.Mvc.FromForm] int? page,
+// Upload a plan and queue its reading (scale, walls, openings, rooms). The scale is optional: without it the page's own is used.
+plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string? scale, [Microsoft.AspNetCore.Mvc.FromForm] int? page,
     DocumentsClient documents, PlanJobStore jobs, CancellationToken ct) =>
 {
-    if (!Scale.TryParse(scale, out var s))
+    Scale? given = null;
+    if (!string.IsNullOrWhiteSpace(scale))
     {
-        return Results.Problem("scale must be written as 1:N, for example 1:100.", statusCode: StatusCodes.Status400BadRequest);
+        if (!Scale.TryParse(scale, out var s))
+        {
+            return Results.Problem("scale must be written as 1:N, for example 1:100.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        given = s;
     }
 
     UploadedDocument document;
@@ -93,9 +104,27 @@ plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] st
         return Results.Problem($"The document has {document.PageCount} page(s); page {pageNumber} does not exist.", statusCode: StatusCodes.Status400BadRequest);
     }
 
-    var job = await jobs.EnqueueAsync(document.Id, document.FileName, pageNumber, s.Denominator, s.MetersPerPoint, ct);
+    var job = await jobs.EnqueueAsync(document.Id, document.FileName, pageNumber, given?.Denominator, given?.MetersPerPoint, ct);
     return Results.Accepted($"/api/v1/plans/{job.Id}", PlanResponse.From(job));
 }).DisableAntiforgery();
+
+// The architect gives the scale the page did not show, or corrects the one used: the plan is read again with it.
+plans.MapPut("/{id:guid}/scale", async (Guid id, SetScaleRequest request, PlanJobStore jobs, CancellationToken ct) =>
+{
+    if (!Scale.TryParse(request.Scale, out var s))
+    {
+        return Results.Problem("scale must be written as 1:N, for example 1:100.", statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (await jobs.SetScaleAsync(id, s.Denominator, s.MetersPerPoint, ct) is { } job)
+    {
+        return Results.Ok(PlanResponse.From(job));
+    }
+
+    return await jobs.GetAsync(id, ct) is null
+        ? Results.Problem("No such plan.", statusCode: StatusCodes.Status404NotFound)
+        : Results.Problem("The plan is being read now; give the scale once it stops.", statusCode: StatusCodes.Status409Conflict);
+});
 
 plans.MapGet("/{id:guid}", async (Guid id, PlanJobStore jobs, CancellationToken ct) =>
     await jobs.GetAsync(id, ct) is { } job ? Results.Ok(PlanResponse.From(job)) : Results.Problem("No such plan.", statusCode: StatusCodes.Status404NotFound));

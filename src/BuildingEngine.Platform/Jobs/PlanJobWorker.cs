@@ -4,8 +4,10 @@ using BuildingEngine.Platform.Steps;
 namespace BuildingEngine.Platform.Jobs;
 
 /// <summary>
-/// Runs plan jobs: fetch the page from Documents, then run Walls, Openings and Rooms in order, each with the answers
-/// of the steps before it. Each answer is stored as it comes, so a retry skips the steps already done.
+/// Runs plan jobs: fetch the page from Documents, read its scale (Scale), then run Walls, Openings and Rooms in order,
+/// each with the answers of the steps before it. Each answer is stored as it comes, so a retry skips the steps already
+/// done. A scale given with the upload (or by the architect) wins over the page's; when there is none and the page's
+/// cannot be read, the job waits for the architect.
 /// </summary>
 public sealed partial class PlanJobWorker(IServiceScopeFactory scopes, JobOptions options, ILogger<PlanJobWorker> logger) : BackgroundService
 {
@@ -66,7 +68,27 @@ public sealed partial class PlanJobWorker(IServiceScopeFactory scopes, JobOption
                 return result;
             }
 
-            var walls = await Step(PlanStep.Walls, job.Walls, () => services.GetRequiredService<WallsClient>().DetectAsync(page, job.MetersPerPoint, ct));
+            var reading = await Step(PlanStep.Scale, job.ScaleReading, () => services.GetRequiredService<ScaleClient>().ResolveAsync(page, ct));
+            var metersPerPoint = job.MetersPerPoint;
+            if (metersPerPoint is null)
+            {
+                if (reading.GetProperty("outcome").GetString() == "established"
+                    && reading.GetProperty("ratio").GetInt32() is var ratio
+                    && reading.GetProperty("metersPerPoint").GetDouble() is var read)
+                {
+                    await store.UsePageScaleAsync(job.Id, ratio, read, ct);
+                    metersPerPoint = read;
+                }
+                else
+                {
+                    var issue = reading.TryGetProperty("issue", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
+                    await store.WaitForScaleAsync(job.Id, $"The page's scale could not be read{(issue is null ? "." : $": {issue}")} Give the scale to go on.", ct);
+                    LogNeedsScale(logger, job.Id);
+                    return true;
+                }
+            }
+
+            var walls = await Step(PlanStep.Walls, job.Walls, () => services.GetRequiredService<WallsClient>().DetectAsync(page, metersPerPoint.Value, ct));
             var openings = await Step(PlanStep.Openings, job.Openings, () => services.GetRequiredService<OpeningsClient>().ClassifyAsync(page, walls, ct));
             await Step(PlanStep.Rooms, job.Rooms, () => services.GetRequiredService<RoomsClient>().DetectAsync(page, walls, openings, ct));
             await store.SucceedAsync(job.Id, ct);
@@ -88,6 +110,9 @@ public sealed partial class PlanJobWorker(IServiceScopeFactory scopes, JobOption
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Plan job {JobId} succeeded on attempt {Attempt}")]
     private static partial void LogSucceeded(ILogger logger, Guid jobId, int attempt);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Plan job {JobId} waits for the architect to give its scale")]
+    private static partial void LogNeedsScale(ILogger logger, Guid jobId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Plan job {JobId} failed on attempt {Attempt}")]
     private static partial void LogFailed(ILogger logger, Exception exception, Guid jobId, int attempt);

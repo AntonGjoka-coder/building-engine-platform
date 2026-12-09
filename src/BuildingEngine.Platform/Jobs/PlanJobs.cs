@@ -10,6 +10,9 @@ public enum PlanJobStatus
     Running,
     Succeeded,
     Failed,
+
+    /// <summary>The page's scale could not be read and none was given: the architect must give it (PUT .../scale).</summary>
+    NeedsScale,
 }
 
 public sealed class JobOptions
@@ -31,22 +34,41 @@ public sealed class JobOptions
 /// <summary>The analysis steps a plan job runs after Documents, in order. Each step's answer is stored as it comes.</summary>
 public enum PlanStep
 {
+    Scale,
     Walls,
     Openings,
     Rooms,
 }
 
-/// <summary>Reading one page of an uploaded plan: its walls, then the openings in them, then the rooms they close.</summary>
+/// <summary>Where the scale a job measures with came from.</summary>
+public static class ScaleSource
+{
+    /// <summary>Given with the upload.</summary>
+    public const string Given = "given";
+
+    /// <summary>Read from the page by the Scale step.</summary>
+    public const string Page = "page";
+
+    /// <summary>Given by the architect after the upload.</summary>
+    public const string Architect = "architect";
+}
+
+/// <summary>
+/// Reading one page of an uploaded plan: its scale, its walls, then the openings in them, then the rooms they close.
+/// The scale is null until it is given or read from the page.
+/// </summary>
 public sealed record PlanJob(
     Guid Id,
     PlanJobStatus Status,
     Guid DocumentId,
     string FileName,
     int Page,
-    int ScaleDenominator,
-    double MetersPerPoint,
+    int? ScaleDenominator,
+    double? MetersPerPoint,
+    string? ScaleSource,
     int Attempts,
     string? Error,
+    JsonElement? ScaleReading,
     JsonElement? Walls,
     JsonElement? Openings,
     JsonElement? Rooms,
@@ -80,9 +102,16 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         CREATE INDEX IF NOT EXISTS plan_jobs_due ON plan_jobs (run_after) WHERE status IN ('queued', 'running');
         ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS openings jsonb;
         ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS rooms jsonb;
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS scale jsonb;
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS scale_source text;
+        ALTER TABLE plan_jobs ALTER COLUMN scale_denominator DROP NOT NULL;
+        ALTER TABLE plan_jobs ALTER COLUMN meters_per_point DROP NOT NULL;
+        UPDATE plan_jobs SET scale_source = 'given' WHERE scale_source IS NULL AND scale_denominator IS NOT NULL;
+        ALTER TABLE plan_jobs DROP CONSTRAINT IF EXISTS plan_jobs_status_check;
+        ALTER TABLE plan_jobs ADD CONSTRAINT plan_jobs_status_check CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'needs_scale'));
         """;
 
-    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, attempts, error, walls, openings, rooms, created_at, updated_at";
+    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, attempts, error, scale, walls, openings, rooms, created_at, updated_at";
 
     public async Task MigrateAsync(CancellationToken ct)
     {
@@ -90,19 +119,20 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task<PlanJob> EnqueueAsync(Guid documentId, string fileName, int page, int scaleDenominator, double metersPerPoint, CancellationToken ct)
+    /// <summary>Queues a page. With no scale, the Scale step reads it from the page.</summary>
+    public async Task<PlanJob> EnqueueAsync(Guid documentId, string fileName, int page, int? scaleDenominator, double? metersPerPoint, CancellationToken ct)
     {
         await using var command = db.CreateCommand($"""
-            INSERT INTO plan_jobs (id, status, document_id, file_name, page, scale_denominator, meters_per_point)
-            VALUES ($1, 'queued', $2, $3, $4, $5, $6)
+            INSERT INTO plan_jobs (id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source)
+            VALUES ($1, 'queued', $2, $3, $4, $5, $6, CASE WHEN $5 IS NULL THEN NULL ELSE 'given' END)
             RETURNING {Columns}
             """);
         command.Parameters.Add(new() { Value = Guid.CreateVersion7() });
         command.Parameters.Add(new() { Value = documentId });
         command.Parameters.Add(new() { Value = fileName });
         command.Parameters.Add(new() { Value = page });
-        command.Parameters.Add(new() { Value = scaleDenominator });
-        command.Parameters.Add(new() { Value = metersPerPoint });
+        command.Parameters.Add(new() { Value = (object?)scaleDenominator ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Integer });
+        command.Parameters.Add(new() { Value = (object?)metersPerPoint ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Double });
         return (await ReadAsync(command, ct))!;
     }
 
@@ -135,6 +165,7 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
     {
         var column = step switch
         {
+            PlanStep.Scale => "scale",
             PlanStep.Walls => "walls",
             PlanStep.Openings => "openings",
             PlanStep.Rooms => "rooms",
@@ -144,6 +175,49 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         command.Parameters.Add(new() { Value = id });
         command.Parameters.Add(new() { Value = result.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
         await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Takes the scale the Scale step read from the page; the job keeps running.</summary>
+    public async Task UsePageScaleAsync(Guid id, int denominator, double metersPerPoint, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand("""
+            UPDATE plan_jobs SET scale_denominator = $2, meters_per_point = $3, scale_source = 'page', updated_at = now()
+            WHERE id = $1 AND scale_denominator IS NULL
+            """);
+        command.Parameters.Add(new() { Value = id });
+        command.Parameters.Add(new() { Value = denominator });
+        command.Parameters.Add(new() { Value = metersPerPoint });
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Stops the job until the architect gives the scale the page did not show.</summary>
+    public async Task WaitForScaleAsync(Guid id, string reason, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand("""
+            UPDATE plan_jobs SET status = 'needs_scale', error = $2, lease_until = NULL, updated_at = now() WHERE id = $1
+            """);
+        command.Parameters.Add(new() { Value = id });
+        command.Parameters.Add(new() { Value = reason });
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// The architect gives (or corrects) the scale. Every answer measured with the old scale is dropped and the job is
+    /// queued again with fresh attempts. Refused (null) while a worker runs the job.
+    /// </summary>
+    public async Task<PlanJob?> SetScaleAsync(Guid id, int denominator, double metersPerPoint, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand($"""
+            UPDATE plan_jobs
+            SET scale_denominator = $2, meters_per_point = $3, scale_source = 'architect', status = 'queued', attempts = 0,
+                run_after = now(), lease_until = NULL, error = NULL, walls = NULL, openings = NULL, rooms = NULL, updated_at = now()
+            WHERE id = $1 AND status <> 'running'
+            RETURNING {Columns}
+            """);
+        command.Parameters.Add(new() { Value = id });
+        command.Parameters.Add(new() { Value = denominator });
+        command.Parameters.Add(new() { Value = metersPerPoint });
+        return await ReadAsync(command, ct);
     }
 
     /// <summary>Marks the job done once every step's answer is stored.</summary>
@@ -199,18 +273,24 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
 
         return new PlanJob(
             reader.GetGuid(0),
-            Enum.Parse<PlanJobStatus>(reader.GetString(1), ignoreCase: true),
+            ParseStatus(reader.GetString(1)),
             reader.GetGuid(2),
             reader.GetString(3),
             reader.GetInt32(4),
-            reader.GetInt32(5),
-            reader.GetDouble(6),
-            reader.GetInt32(7),
-            await reader.IsDBNullAsync(8, ct) ? null : reader.GetString(8),
-            await Json(9),
+            await reader.IsDBNullAsync(5, ct) ? null : reader.GetInt32(5),
+            await reader.IsDBNullAsync(6, ct) ? null : reader.GetDouble(6),
+            await reader.IsDBNullAsync(7, ct) ? null : reader.GetString(7),
+            reader.GetInt32(8),
+            await reader.IsDBNullAsync(9, ct) ? null : reader.GetString(9),
             await Json(10),
             await Json(11),
-            reader.GetFieldValue<DateTimeOffset>(12),
-            reader.GetFieldValue<DateTimeOffset>(13));
+            await Json(12),
+            await Json(13),
+            reader.GetFieldValue<DateTimeOffset>(14),
+            reader.GetFieldValue<DateTimeOffset>(15));
     }
+
+    public static string StatusName(PlanJobStatus status) => status == PlanJobStatus.NeedsScale ? "needs_scale" : status.ToString().ToLowerInvariant();
+
+    private static PlanJobStatus ParseStatus(string text) => text == "needs_scale" ? PlanJobStatus.NeedsScale : Enum.Parse<PlanJobStatus>(text, ignoreCase: true);
 }
