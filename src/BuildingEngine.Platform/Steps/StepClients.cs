@@ -10,6 +10,10 @@ public sealed class ServiceOptions
     public Uri DocumentsUrl { get; set; } = new("http://localhost:5101");
 
     public Uri WallsUrl { get; set; } = new("http://localhost:5102");
+
+    public Uri OpeningsUrl { get; set; } = new("http://localhost:5103");
+
+    public Uri RoomsUrl { get; set; } = new("http://localhost:5104");
 }
 
 /// <summary>A step service answered. <see cref="Permanent"/> when it refused the input (4xx): trying again will not help.</summary>
@@ -49,6 +53,28 @@ public sealed class WallsClient(HttpClient http)
     {
         using var response = await http.PostAsJsonAsync(new Uri("api/v1/walls/detect", UriKind.Relative), new { page = vectorPage, metersPerPoint }, StepClient.Json, ct);
         await StepClient.EnsureSuccessAsync(response, "walls", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+}
+
+/// <summary>The Openings service: vector page and wall-candidates v1 in, opening-candidates v1 out.</summary>
+public sealed class OpeningsClient(HttpClient http)
+{
+    public async Task<JsonElement> ClassifyAsync(JsonElement vectorPage, JsonElement walls, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/openings/classify", UriKind.Relative), new { page = vectorPage, walls }, StepClient.Json, ct);
+        await StepClient.EnsureSuccessAsync(response, "openings", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+}
+
+/// <summary>The Rooms service: vector page, wall-candidates v1 and opening-candidates v1 in, room-candidates v1 out.</summary>
+public sealed class RoomsClient(HttpClient http)
+{
+    public async Task<JsonElement> DetectAsync(JsonElement vectorPage, JsonElement walls, JsonElement openings, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/rooms/detect", UriKind.Relative), new { page = vectorPage, walls, openings }, StepClient.Json, ct);
+        await StepClient.EnsureSuccessAsync(response, "rooms", ct);
         return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
     }
 }

@@ -1,8 +1,12 @@
+using System.Text.Json;
 using BuildingEngine.Platform.Steps;
 
 namespace BuildingEngine.Platform.Jobs;
 
-/// <summary>Runs plan jobs: fetch the page from Documents, send it to Walls, store the walls.</summary>
+/// <summary>
+/// Runs plan jobs: fetch the page from Documents, then run Walls, Openings and Rooms in order, each with the answers
+/// of the steps before it. Each answer is stored as it comes, so a retry skips the steps already done.
+/// </summary>
 public sealed partial class PlanJobWorker(IServiceScopeFactory scopes, JobOptions options, ILogger<PlanJobWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -47,11 +51,25 @@ public sealed partial class PlanJobWorker(IServiceScopeFactory scopes, JobOption
 
         try
         {
-            var documents = scope.ServiceProvider.GetRequiredService<DocumentsClient>();
-            var walls = scope.ServiceProvider.GetRequiredService<WallsClient>();
-            var page = await documents.GetVectorPageAsync(job.DocumentId, job.Page, ct);
-            var result = await walls.DetectAsync(page, job.MetersPerPoint, ct);
-            await store.SucceedAsync(job.Id, result, ct);
+            var services = scope.ServiceProvider;
+            var page = await services.GetRequiredService<DocumentsClient>().GetVectorPageAsync(job.DocumentId, job.Page, ct);
+
+            async Task<JsonElement> Step(PlanStep step, JsonElement? stored, Func<Task<JsonElement>> run)
+            {
+                if (stored is { } done)
+                {
+                    return done;
+                }
+
+                var result = await run();
+                await store.SaveStepAsync(job.Id, step, result, ct);
+                return result;
+            }
+
+            var walls = await Step(PlanStep.Walls, job.Walls, () => services.GetRequiredService<WallsClient>().DetectAsync(page, job.MetersPerPoint, ct));
+            var openings = await Step(PlanStep.Openings, job.Openings, () => services.GetRequiredService<OpeningsClient>().ClassifyAsync(page, walls, ct));
+            await Step(PlanStep.Rooms, job.Rooms, () => services.GetRequiredService<RoomsClient>().DetectAsync(page, walls, openings, ct));
+            await store.SucceedAsync(job.Id, ct);
             LogSucceeded(logger, job.Id, job.Attempts);
         }
         catch (StepFailedException e)

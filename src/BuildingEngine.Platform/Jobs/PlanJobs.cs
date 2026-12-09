@@ -28,7 +28,15 @@ public sealed class JobOptions
     public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(10);
 }
 
-/// <summary>Reading the walls of one page of an uploaded plan.</summary>
+/// <summary>The analysis steps a plan job runs after Documents, in order. Each step's answer is stored as it comes.</summary>
+public enum PlanStep
+{
+    Walls,
+    Openings,
+    Rooms,
+}
+
+/// <summary>Reading one page of an uploaded plan: its walls, then the openings in them, then the rooms they close.</summary>
 public sealed record PlanJob(
     Guid Id,
     PlanJobStatus Status,
@@ -40,12 +48,15 @@ public sealed record PlanJob(
     int Attempts,
     string? Error,
     JsonElement? Walls,
+    JsonElement? Openings,
+    JsonElement? Rooms,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
 
 /// <summary>
 /// The platform's job queue, a table in its own PostgreSQL database. Workers claim the oldest due job with
 /// <c>FOR UPDATE SKIP LOCKED</c> and hold it for a lease; a job whose lease ran out (its worker died) is claimed again.
+/// Each step's answer is stored as soon as it comes, so a retry starts at the step that failed.
 /// </summary>
 public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
 {
@@ -67,9 +78,11 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             updated_at        timestamptz NOT NULL DEFAULT now()
         );
         CREATE INDEX IF NOT EXISTS plan_jobs_due ON plan_jobs (run_after) WHERE status IN ('queued', 'running');
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS openings jsonb;
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS rooms jsonb;
         """;
 
-    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, attempts, error, walls, created_at, updated_at";
+    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, attempts, error, walls, openings, rooms, created_at, updated_at";
 
     public async Task MigrateAsync(CancellationToken ct)
     {
@@ -117,13 +130,29 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         return await ReadAsync(command, ct);
     }
 
-    public async Task SucceedAsync(Guid id, JsonElement walls, CancellationToken ct)
+    /// <summary>Stores one step's answer; the job keeps running.</summary>
+    public async Task SaveStepAsync(Guid id, PlanStep step, JsonElement result, CancellationToken ct)
+    {
+        var column = step switch
+        {
+            PlanStep.Walls => "walls",
+            PlanStep.Openings => "openings",
+            PlanStep.Rooms => "rooms",
+            _ => throw new ArgumentOutOfRangeException(nameof(step)),
+        };
+        await using var command = db.CreateCommand($"UPDATE plan_jobs SET {column} = $2, updated_at = now() WHERE id = $1");
+        command.Parameters.Add(new() { Value = id });
+        command.Parameters.Add(new() { Value = result.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>Marks the job done once every step's answer is stored.</summary>
+    public async Task SucceedAsync(Guid id, CancellationToken ct)
     {
         await using var command = db.CreateCommand("""
-            UPDATE plan_jobs SET status = 'succeeded', walls = $2, error = NULL, lease_until = NULL, updated_at = now() WHERE id = $1
+            UPDATE plan_jobs SET status = 'succeeded', error = NULL, lease_until = NULL, updated_at = now() WHERE id = $1
             """);
         command.Parameters.Add(new() { Value = id });
-        command.Parameters.Add(new() { Value = walls.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
         await command.ExecuteNonQueryAsync(ct);
     }
 
@@ -157,11 +186,15 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             return null;
         }
 
-        JsonElement? walls = null;
-        if (!await reader.IsDBNullAsync(9, ct))
+        async Task<JsonElement?> Json(int column)
         {
-            using var doc = JsonDocument.Parse(reader.GetString(9));
-            walls = doc.RootElement.Clone();
+            if (await reader.IsDBNullAsync(column, ct))
+            {
+                return null;
+            }
+
+            using var doc = JsonDocument.Parse(reader.GetString(column));
+            return doc.RootElement.Clone();
         }
 
         return new PlanJob(
@@ -174,8 +207,10 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             reader.GetDouble(6),
             reader.GetInt32(7),
             await reader.IsDBNullAsync(8, ct) ? null : reader.GetString(8),
-            walls,
-            reader.GetFieldValue<DateTimeOffset>(10),
-            reader.GetFieldValue<DateTimeOffset>(11));
+            await Json(9),
+            await Json(10),
+            await Json(11),
+            reader.GetFieldValue<DateTimeOffset>(12),
+            reader.GetFieldValue<DateTimeOffset>(13));
     }
 }

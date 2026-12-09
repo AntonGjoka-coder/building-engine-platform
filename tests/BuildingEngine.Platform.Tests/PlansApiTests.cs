@@ -22,6 +22,10 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
 
         public HttpStatusCode Walls { get; set; } = HttpStatusCode.OK;
 
+        public HttpStatusCode Openings { get; set; } = HttpStatusCode.OK;
+
+        public HttpStatusCode Rooms { get; set; } = HttpStatusCode.OK;
+
         public int PageCount { get; set; } = 1;
 
         public bool DocumentsDown { get; set; }
@@ -53,9 +57,26 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
             }
 
             var body = await request.Content!.ReadFromJsonAsync<JsonObject>(cancellationToken);
-            return Json(Walls, Walls == HttpStatusCode.OK
-                ? new { metersPerPoint = body!["metersPerPoint"]!.GetValue<double>(), walls = Array.Empty<object>(), notes = new[] { "canned" } }
-                : new { detail = "walls is down" });
+            switch (request.RequestUri.Host)
+            {
+                case "openings":
+                    // Openings gets the walls Walls answered.
+                    Assert.Equal("canned", body!["walls"]!["notes"]![0]!.GetValue<string>());
+                    return Json(Openings, Openings == HttpStatusCode.OK
+                        ? new { metersPerPoint = 0.035, openings = Array.Empty<object>(), notes = new[] { "canned openings" } }
+                        : new { detail = "openings is down" });
+                case "rooms":
+                    // Rooms gets the walls and the openings.
+                    Assert.Equal("canned", body!["walls"]!["notes"]![0]!.GetValue<string>());
+                    Assert.Equal("canned openings", body["openings"]!["notes"]![0]!.GetValue<string>());
+                    return Json(Rooms, Rooms == HttpStatusCode.OK
+                        ? new { metersPerPoint = 0.035, rooms = Array.Empty<object>(), notes = new[] { "canned rooms" } }
+                        : new { detail = "rooms is down" });
+                default:
+                    return Json(Walls, Walls == HttpStatusCode.OK
+                        ? new { metersPerPoint = body!["metersPerPoint"]!.GetValue<double>(), walls = Array.Empty<object>(), notes = new[] { "canned" } }
+                        : new { detail = "walls is down" });
+            }
         }
 
         private static HttpResponseMessage Json(HttpStatusCode status, object body) => new(status) { Content = JsonContent.Create(body) };
@@ -69,10 +90,14 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         b.UseSetting("Jobs:RetryDelay", "00:00:00");
         b.UseSetting("Services:DocumentsUrl", "http://documents/");
         b.UseSetting("Services:WallsUrl", "http://walls/");
+        b.UseSetting("Services:OpeningsUrl", "http://openings/");
+        b.UseSetting("Services:RoomsUrl", "http://rooms/");
         b.ConfigureServices(s =>
         {
             s.AddHttpClient<DocumentsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<WallsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
+            s.AddHttpClient<OpeningsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
+            s.AddHttpClient<RoomsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
         });
     });
 
@@ -98,7 +123,7 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
     }
 
     [Fact]
-    public async Task Uploads_a_plan_runs_documents_then_walls_and_returns_the_walls()
+    public async Task Uploads_a_plan_runs_every_step_in_order_and_returns_each_answer()
     {
         var steps = new FakeSteps();
         await using var platform = Platform(steps);
@@ -114,9 +139,41 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Equal("succeeded", plan!["status"]!.GetValue<string>());
         Assert.Equal("canned", plan["walls"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal(0.035278, plan["walls"]!["metersPerPoint"]!.GetValue<double>(), 6);
+        Assert.Equal("canned openings", plan["openings"]!["notes"]![0]!.GetValue<string>());
+        Assert.Equal("canned rooms", plan["rooms"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal(
-            ["POST documents/api/v1/documents", $"GET documents/api/v1/documents/{DocumentId}/pages/1/vector", "POST walls/api/v1/walls/detect"],
+            [
+                "POST documents/api/v1/documents", $"GET documents/api/v1/documents/{DocumentId}/pages/1/vector", "POST walls/api/v1/walls/detect",
+                "POST openings/api/v1/openings/classify", "POST rooms/api/v1/rooms/detect",
+            ],
             steps.Calls);
+    }
+
+    [Fact]
+    public async Task A_retry_starts_at_the_step_that_failed_and_shows_the_answers_so_far()
+    {
+        var steps = new FakeSteps { Rooms = HttpStatusCode.ServiceUnavailable };
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var worker = platform.Services.GetRequiredService<PlanJobWorker>();
+        var id = (await Post(client, "1:100", HttpStatusCode.Accepted))["id"]!.GetValue<Guid>();
+
+        await worker.RunOneAsync(CancellationToken.None);
+        var retrying = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{id}");
+        Assert.Equal("queued", retrying!["status"]!.GetValue<string>());
+        Assert.Contains("rooms is down", retrying["error"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.NotNull(retrying["walls"]);
+        Assert.NotNull(retrying["openings"]);
+        Assert.Null(retrying["rooms"]);
+
+        steps.Rooms = HttpStatusCode.OK;
+        await worker.RunOneAsync(CancellationToken.None);
+        var done = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{id}");
+        Assert.Equal("succeeded", done!["status"]!.GetValue<string>());
+        Assert.Null(done["error"]);
+        Assert.Single(steps.Calls, c => c.StartsWith("POST walls", StringComparison.Ordinal));
+        Assert.Single(steps.Calls, c => c.StartsWith("POST openings", StringComparison.Ordinal));
+        Assert.Equal(2, steps.Calls.Count(c => c.StartsWith("POST rooms", StringComparison.Ordinal)));
     }
 
     [Fact]

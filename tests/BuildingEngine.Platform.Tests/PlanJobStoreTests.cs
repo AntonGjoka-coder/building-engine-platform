@@ -24,7 +24,7 @@ public sealed class PlanJobStoreTests(TestDatabase database) : IClassFixture<Tes
     private static Task<PlanJob> Enqueue(PlanJobStore store) => store.EnqueueAsync(Guid.NewGuid(), "plan.pdf", 1, 100, 0.0353, CancellationToken.None);
 
     [Fact]
-    public async Task A_claimed_job_is_running_and_stores_its_walls()
+    public async Task A_claimed_job_is_running_and_stores_each_steps_answer()
     {
         var store = Store();
         var queued = await Enqueue(store);
@@ -35,10 +35,20 @@ public sealed class PlanJobStoreTests(TestDatabase database) : IClassFixture<Tes
         Assert.Equal(1, job.Attempts);
         Assert.Null(await store.ClaimAsync(CancellationToken.None));
 
-        await store.SucceedAsync(job.Id, JsonSerializer.SerializeToElement(new { walls = Array.Empty<int>() }), CancellationToken.None);
+        await store.SaveStepAsync(job.Id, PlanStep.Walls, JsonSerializer.SerializeToElement(new { walls = Array.Empty<int>() }), CancellationToken.None);
+        var halfway = await store.GetAsync(job.Id, CancellationToken.None);
+        Assert.Equal(PlanJobStatus.Running, halfway!.Status);
+        Assert.NotNull(halfway.Walls);
+        Assert.Null(halfway.Openings);
+
+        await store.SaveStepAsync(job.Id, PlanStep.Openings, JsonSerializer.SerializeToElement(new { openings = Array.Empty<int>() }), CancellationToken.None);
+        await store.SaveStepAsync(job.Id, PlanStep.Rooms, JsonSerializer.SerializeToElement(new { rooms = Array.Empty<int>() }), CancellationToken.None);
+        await store.SucceedAsync(job.Id, CancellationToken.None);
         var done = await store.GetAsync(job.Id, CancellationToken.None);
         Assert.Equal(PlanJobStatus.Succeeded, done!.Status);
         Assert.Equal(JsonValueKind.Array, done.Walls!.Value.GetProperty("walls").ValueKind);
+        Assert.Equal(JsonValueKind.Array, done.Openings!.Value.GetProperty("openings").ValueKind);
+        Assert.Equal(JsonValueKind.Array, done.Rooms!.Value.GetProperty("rooms").ValueKind);
     }
 
     [Fact]

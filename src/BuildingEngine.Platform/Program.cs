@@ -31,6 +31,17 @@ builder.Services.AddHttpClient<WallsClient>((sp, c) =>
     c.Timeout = TimeSpan.FromMinutes(5);
 });
 
+builder.Services.AddHttpClient<OpeningsClient>((sp, c) =>
+{
+    c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.OpeningsUrl;
+    c.Timeout = TimeSpan.FromMinutes(5);
+});
+builder.Services.AddHttpClient<RoomsClient>((sp, c) =>
+{
+    c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.RoomsUrl;
+    c.Timeout = TimeSpan.FromMinutes(5);
+});
+
 builder.Services.AddProblemDetails();
 builder.Services.AddOpenApi();
 var maxUpload = builder.Configuration.GetValue("Uploads:MaxBytes", 100L * 1024 * 1024);
@@ -51,7 +62,7 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "platform"
 
 var plans = app.MapGroup("/api/v1/plans");
 
-// Upload a plan and queue the reading of its walls. Until the scale step exists, the scale is given here.
+// Upload a plan and queue its reading (walls, openings, rooms). Until the scale step exists, the scale is given here.
 plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string scale, [Microsoft.AspNetCore.Mvc.FromForm] int? page,
     DocumentsClient documents, PlanJobStore jobs, CancellationToken ct) =>
 {
