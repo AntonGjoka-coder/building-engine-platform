@@ -26,6 +26,9 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
 
         public HttpStatusCode Rooms { get; set; } = HttpStatusCode.OK;
 
+        /// <summary>The lessons each RoomTypes request carried.</summary>
+        public List<JsonArray> LessonsSent { get; } = [];
+
         public int PageCount { get; set; } = 1;
 
         /// <summary>The scale the page shows, or null when the Scale service cannot read one.</summary>
@@ -54,6 +57,13 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
                     : new { title = "Document rejected", detail = "The file is not a PDF." });
             }
 
+            if (path == "/api/v1/building/glb")
+            {
+                var glbBody = await request.Content!.ReadFromJsonAsync<JsonObject>(cancellationToken);
+                Assert.Equal("canned model", glbBody!["model"]!["notes"]![0]!.GetValue<string>());
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("glTF"u8.ToArray()) };
+            }
+
             if (path.EndsWith("/vector", StringComparison.Ordinal))
             {
                 return Json(HttpStatusCode.OK, new { number = 1, width = 100, height = 100, rotation = 0, layers = Array.Empty<string>(), segments = Array.Empty<int[]>(), texts = Array.Empty<object[]>() });
@@ -72,12 +82,28 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
                     return Json(Openings, Openings == HttpStatusCode.OK
                         ? new { metersPerPoint = 0.035, openings = Array.Empty<object>(), notes = new[] { "canned openings" } }
                         : new { detail = "openings is down" });
+                case "roomtypes":
+                    lock (LessonsSent)
+                    {
+                        LessonsSent.Add(body!["lessons"]!.AsArray());
+                    }
+
+                    Assert.Equal("canned rooms", body!["rooms"]!["notes"]![0]!.GetValue<string>());
+                    return Json(HttpStatusCode.OK, new
+                    {
+                        rooms = new[] { new { roomId = 1, type = (string?)null, source = (string?)null, label = (string?)null, confidence = 0.0, needsReview = true, evidence = "No name." } },
+                        notes = new[] { "canned room types" },
+                    });
+                case "building":
+                    // Building gets every answer, the room types as the architect last left them.
+                    Assert.Equal("canned rooms", body!["rooms"]!["notes"]![0]!.GetValue<string>());
+                    return Json(HttpStatusCode.OK, new { frame = new { }, floors = new[] { new { roomTypes = body["roomTypes"] } }, notes = new[] { "canned model" } });
                 case "rooms":
                     // Rooms gets the walls and the openings.
                     Assert.Equal("canned", body!["walls"]!["notes"]![0]!.GetValue<string>());
                     Assert.Equal("canned openings", body["openings"]!["notes"]![0]!.GetValue<string>());
                     return Json(Rooms, Rooms == HttpStatusCode.OK
-                        ? new { metersPerPoint = 0.035, rooms = Array.Empty<object>(), notes = new[] { "canned rooms" } }
+                        ? new { metersPerPoint = 0.035, rooms = new[] { new { id = 1, labels = new[] { "Dhoma prindërve", "12.5 m²" } } }, notes = new[] { "canned rooms" } }
                         : new { detail = "rooms is down" });
                 default:
                     return Json(Walls, Walls == HttpStatusCode.OK
@@ -100,6 +126,8 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         b.UseSetting("Services:OpeningsUrl", "http://openings/");
         b.UseSetting("Services:RoomsUrl", "http://rooms/");
         b.UseSetting("Services:ScaleUrl", "http://scale/");
+        b.UseSetting("Services:RoomTypesUrl", "http://roomtypes/");
+        b.UseSetting("Services:BuildingUrl", "http://building/");
         b.ConfigureServices(s =>
         {
             s.AddHttpClient<DocumentsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
@@ -107,6 +135,8 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
             s.AddHttpClient<OpeningsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<RoomsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<ScaleClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
+            s.AddHttpClient<RoomTypesClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
+            s.AddHttpClient<BuildingClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
         });
     });
 
@@ -157,11 +187,14 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Equal("1:50", plan["scaleReading"]!["scale"]!.GetValue<string>());
         Assert.Equal("canned openings", plan["openings"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal("canned rooms", plan["rooms"]!["notes"]![0]!.GetValue<string>());
+        Assert.Equal("canned room types", plan["roomTypes"]!["notes"]![0]!.GetValue<string>());
+        Assert.Equal("canned model", plan["model"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal(
             [
                 "POST documents/api/v1/documents", $"GET documents/api/v1/documents/{DocumentId}/pages/1/vector", "POST scale/api/v1/scale/resolve",
                 "POST walls/api/v1/walls/detect",
                 "POST openings/api/v1/openings/classify", "POST rooms/api/v1/rooms/detect",
+                "POST roomtypes/api/v1/room-types/classify", "POST building/api/v1/building/assemble",
             ],
             steps.Calls);
     }
@@ -375,5 +408,64 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Equal(0.007056, done["walls"]!["metersPerPoint"]!.GetValue<double>(), 6);
         Assert.Equal(2, steps.Calls.Count(c => c.StartsWith("POST walls", StringComparison.Ordinal)));
         Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync($"/api/v1/plans/{Guid.NewGuid()}/scale", new { scale = "1:20" })).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_architect_types_a_room_the_model_is_built_again_and_later_plans_learn_it()
+    {
+        var steps = new FakeSteps();
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var worker = platform.Services.GetRequiredService<PlanJobWorker>();
+        var first = (await Post(client, "1:100", HttpStatusCode.Accepted))["id"]!.GetValue<Guid>();
+
+        // Not while the plan is being read.
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/rooms/1/type", new { type = "bedroom" })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/rooms/1/type", new { type = "ballroom" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/rooms/9/type", new { type = "bedroom" })).StatusCode);
+
+        var typed = await client.PutAsJsonAsync($"/api/v1/plans/{first}/rooms/1/type", new { type = "bedroom" });
+        Assert.Equal(HttpStatusCode.OK, typed.StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+
+        var plan = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{first}");
+        Assert.Equal("succeeded", plan!["status"]!.GetValue<string>());
+        var room = plan["roomTypes"]!["rooms"]![0]!;
+        Assert.Equal(("bedroom", "architect", false), (room["type"]!.GetValue<string>(), room["source"]!.GetValue<string>(), room["needsReview"]!.GetValue<bool>()));
+        Assert.Equal("architect", plan["model"]!["floors"]![0]!["roomTypes"]!["rooms"]![0]!["source"]!.GetValue<string>());
+
+        // Only the model was built again; RoomTypes was not asked a second time for this plan.
+        Assert.Single(steps.Calls, c => c.StartsWith("POST roomtypes", StringComparison.Ordinal));
+        Assert.Equal(2, steps.Calls.Count(c => c.StartsWith("POST building", StringComparison.Ordinal)));
+
+        // The next plan sends the lessons: each label of the room.
+        await Post(client, "1:100", HttpStatusCode.Accepted);
+        await worker.RunOneAsync(CancellationToken.None);
+        Assert.Empty(steps.LessonsSent[0]);
+        Assert.Equal(["Dhoma prindërve", "12.5 m²"], steps.LessonsSent[1].Select(l => l!["label"]!.GetValue<string>()));
+        Assert.All(steps.LessonsSent[1], l => Assert.Equal("bedroom", l!["type"]!.GetValue<string>()));
+
+        var lessons = await client.GetFromJsonAsync<JsonArray>("/api/v1/lessons");
+        Assert.Contains(lessons!, l => l!["label"]!.GetValue<string>() == "Dhoma prindërve" && l["planId"]!.GetValue<Guid>() == first);
+    }
+
+    [Fact]
+    public async Task Lists_plans_newest_first_and_serves_the_model_as_a_3d_file()
+    {
+        var steps = new FakeSteps();
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var id = (await Post(client, "1:100", HttpStatusCode.Accepted))["id"]!.GetValue<Guid>();
+
+        Assert.Equal(HttpStatusCode.Conflict, (await client.GetAsync($"/api/v1/plans/{id}/model.glb")).StatusCode);
+        await platform.Services.GetRequiredService<PlanJobWorker>().RunOneAsync(CancellationToken.None);
+
+        var glb = await client.GetAsync($"/api/v1/plans/{id}/model.glb");
+        Assert.Equal("model/gltf-binary", glb.Content.Headers.ContentType!.MediaType);
+        Assert.Equal("glTF"u8.ToArray(), await glb.Content.ReadAsByteArrayAsync());
+        var list = await client.GetFromJsonAsync<JsonArray>("/api/v1/plans");
+        Assert.Equal(id, list![0]!["id"]!.GetValue<Guid>());
+        Assert.Null(list[0]!["walls"]);
     }
 }

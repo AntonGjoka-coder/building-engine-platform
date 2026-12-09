@@ -16,6 +16,10 @@ public sealed class ServiceOptions
     public Uri RoomsUrl { get; set; } = new("http://localhost:5104");
 
     public Uri ScaleUrl { get; set; } = new("http://localhost:5105");
+
+    public Uri RoomTypesUrl { get; set; } = new("http://localhost:5106");
+
+    public Uri BuildingUrl { get; set; } = new("http://localhost:5107");
 }
 
 /// <summary>A step service answered. <see cref="Permanent"/> when it refused the input (4xx): trying again will not help.</summary>
@@ -89,6 +93,35 @@ public sealed class RoomsClient(HttpClient http)
         using var response = await http.PostAsJsonAsync(new Uri("api/v1/rooms/detect", UriKind.Relative), new { page = vectorPage, walls, openings }, StepClient.Json, ct);
         await StepClient.EnsureSuccessAsync(response, "rooms", ct);
         return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+}
+
+/// <summary>The RoomTypes service: room-candidates v1 and the architect's lessons in, room-types v1 out.</summary>
+public sealed class RoomTypesClient(HttpClient http)
+{
+    public async Task<JsonElement> ClassifyAsync(JsonElement rooms, IEnumerable<object> lessons, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/room-types/classify", UriKind.Relative), new { rooms, lessons }, StepClient.Json, ct);
+        await StepClient.EnsureSuccessAsync(response, "room types", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+}
+
+/// <summary>The Building service: the steps' answers in, building-model v1 out; a model in, a 3D file (binary glTF) out.</summary>
+public sealed class BuildingClient(HttpClient http)
+{
+    public async Task<JsonElement> AssembleAsync(JsonElement walls, JsonElement openings, JsonElement rooms, JsonElement roomTypes, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/building/assemble", UriKind.Relative), new { walls, openings, rooms, roomTypes }, StepClient.Json, ct);
+        await StepClient.EnsureSuccessAsync(response, "building", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+
+    public async Task<byte[]> GlbAsync(JsonElement model, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/building/glb", UriKind.Relative), new { model }, StepClient.Json, ct);
+        await StepClient.EnsureSuccessAsync(response, "building", ct);
+        return await response.Content.ReadAsByteArrayAsync(ct);
     }
 }
 

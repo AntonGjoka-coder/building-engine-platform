@@ -38,6 +38,8 @@ public enum PlanStep
     Walls,
     Openings,
     Rooms,
+    RoomTypes,
+    Model,
 }
 
 /// <summary>Where the scale a job measures with came from.</summary>
@@ -72,6 +74,8 @@ public sealed record PlanJob(
     JsonElement? Walls,
     JsonElement? Openings,
     JsonElement? Rooms,
+    JsonElement? RoomTypes,
+    JsonElement? Model,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
 
@@ -108,10 +112,19 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         ALTER TABLE plan_jobs ALTER COLUMN meters_per_point DROP NOT NULL;
         UPDATE plan_jobs SET scale_source = 'given' WHERE scale_source IS NULL AND scale_denominator IS NOT NULL;
         ALTER TABLE plan_jobs DROP CONSTRAINT IF EXISTS plan_jobs_status_check;
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS room_types jsonb;
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS model jsonb;
+        CREATE TABLE IF NOT EXISTS room_type_lessons (
+            id         uuid PRIMARY KEY,
+            label      text NOT NULL,
+            type       text NOT NULL,
+            plan_id    uuid,
+            created_at timestamptz NOT NULL DEFAULT now()
+        );
         ALTER TABLE plan_jobs ADD CONSTRAINT plan_jobs_status_check CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'needs_scale'));
         """;
 
-    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, attempts, error, scale, walls, openings, rooms, created_at, updated_at";
+    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, attempts, error, scale, walls, openings, rooms, room_types, model, created_at, updated_at";
 
     public async Task MigrateAsync(CancellationToken ct)
     {
@@ -169,6 +182,8 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             PlanStep.Walls => "walls",
             PlanStep.Openings => "openings",
             PlanStep.Rooms => "rooms",
+            PlanStep.RoomTypes => "room_types",
+            PlanStep.Model => "model",
             _ => throw new ArgumentOutOfRangeException(nameof(step)),
         };
         await using var command = db.CreateCommand($"UPDATE plan_jobs SET {column} = $2, updated_at = now() WHERE id = $1");
@@ -210,13 +225,38 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         await using var command = db.CreateCommand($"""
             UPDATE plan_jobs
             SET scale_denominator = $2, meters_per_point = $3, scale_source = 'architect', status = 'queued', attempts = 0,
-                run_after = now(), lease_until = NULL, error = NULL, walls = NULL, openings = NULL, rooms = NULL, updated_at = now()
+                run_after = now(), lease_until = NULL, error = NULL, walls = NULL, openings = NULL, rooms = NULL, room_types = NULL, model = NULL, updated_at = now()
             WHERE id = $1 AND status <> 'running'
             RETURNING {Columns}
             """);
         command.Parameters.Add(new() { Value = id });
         command.Parameters.Add(new() { Value = denominator });
         command.Parameters.Add(new() { Value = metersPerPoint });
+        return await ReadAsync(command, ct);
+    }
+
+    /// <summary>The latest plans, newest first.</summary>
+    public async Task<IReadOnlyList<PlanJob>> ListAsync(int limit, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand($"SELECT {Columns} FROM plan_jobs ORDER BY created_at DESC LIMIT $1");
+        command.Parameters.Add(new() { Value = limit });
+        return await ReadAllAsync(command, ct);
+    }
+
+    /// <summary>
+    /// The architect's room types replace the step's answer and the model is built again from it (the other steps'
+    /// answers are kept). Refused (null) while a worker runs the job or before the room types exist.
+    /// </summary>
+    public async Task<PlanJob?> CorrectRoomTypesAsync(Guid id, JsonElement roomTypes, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand($"""
+            UPDATE plan_jobs
+            SET room_types = $2, model = NULL, status = 'queued', attempts = 0, run_after = now(), lease_until = NULL, error = NULL, updated_at = now()
+            WHERE id = $1 AND status IN ('succeeded', 'failed') AND room_types IS NOT NULL
+            RETURNING {Columns}
+            """);
+        command.Parameters.Add(new() { Value = id });
+        command.Parameters.Add(new() { Value = roomTypes.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
         return await ReadAsync(command, ct);
     }
 
@@ -252,14 +292,22 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<PlanJob?> ReadAsync(NpgsqlCommand command, CancellationToken ct)
+    private static async Task<PlanJob?> ReadAsync(NpgsqlCommand command, CancellationToken ct) => await ReadAllAsync(command, ct) is [var first, ..] ? first : null;
+
+    private static async Task<IReadOnlyList<PlanJob>> ReadAllAsync(NpgsqlCommand command, CancellationToken ct)
     {
         await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct))
+        var jobs = new List<PlanJob>();
+        while (await reader.ReadAsync(ct))
         {
-            return null;
+            jobs.Add(await ReadJobAsync(reader, ct));
         }
 
+        return jobs;
+    }
+
+    private static async Task<PlanJob> ReadJobAsync(NpgsqlDataReader reader, CancellationToken ct)
+    {
         async Task<JsonElement?> Json(int column)
         {
             if (await reader.IsDBNullAsync(column, ct))
@@ -286,8 +334,10 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             await Json(11),
             await Json(12),
             await Json(13),
-            reader.GetFieldValue<DateTimeOffset>(14),
-            reader.GetFieldValue<DateTimeOffset>(15));
+            await Json(14),
+            await Json(15),
+            reader.GetFieldValue<DateTimeOffset>(16),
+            reader.GetFieldValue<DateTimeOffset>(17));
     }
 
     public static string StatusName(PlanJobStatus status) => status == PlanJobStatus.NeedsScale ? "needs_scale" : status.ToString().ToLowerInvariant();

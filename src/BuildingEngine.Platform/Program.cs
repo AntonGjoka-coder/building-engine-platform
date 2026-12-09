@@ -14,6 +14,7 @@ builder.Services.AddOptions<JobOptions>().Bind(builder.Configuration.GetSection(
 builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<JobOptions>>().Value);
 builder.Services.AddOptions<ServiceOptions>().Bind(builder.Configuration.GetSection("Services"));
 builder.Services.AddScoped<PlanJobStore>();
+builder.Services.AddScoped<LessonStore>();
 builder.Services.AddSingleton<PlanJobWorker>();
 if (builder.Configuration.GetValue("Jobs:RunWorker", true))
 {
@@ -44,6 +45,16 @@ builder.Services.AddHttpClient<RoomsClient>((sp, c) =>
 builder.Services.AddHttpClient<ScaleClient>((sp, c) =>
 {
     c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.ScaleUrl;
+    c.Timeout = TimeSpan.FromMinutes(5);
+});
+builder.Services.AddHttpClient<RoomTypesClient>((sp, c) =>
+{
+    c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.RoomTypesUrl;
+    c.Timeout = TimeSpan.FromMinutes(5);
+});
+builder.Services.AddHttpClient<BuildingClient>((sp, c) =>
+{
+    c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.BuildingUrl;
     c.Timeout = TimeSpan.FromMinutes(5);
 });
 
@@ -126,8 +137,64 @@ plans.MapPut("/{id:guid}/scale", async (Guid id, SetScaleRequest request, PlanJo
         : Results.Problem("The plan is being read now; give the scale once it stops.", statusCode: StatusCodes.Status409Conflict);
 });
 
+plans.MapGet("/", async (PlanJobStore jobs, CancellationToken ct) =>
+    Results.Ok((await jobs.ListAsync(100, ct)).Select(PlanSummary.From)));
+
+// The architect gives a room its type. The room's labels become lessons for every later plan, and the model is
+// built again with the type.
+plans.MapPut("/{id:guid}/rooms/{roomId:int}/type", async (Guid id, int roomId, SetRoomTypeRequest request, PlanJobStore jobs, LessonStore lessons, CancellationToken ct) =>
+{
+    if (request.Type is not { } type || !RoomTypeCorrection.Types.Contains(type))
+    {
+        return Results.Problem($"type must be one of: {string.Join(", ", RoomTypeCorrection.Types)}.", statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (await jobs.GetAsync(id, ct) is not { } job)
+    {
+        return Results.Problem("No such plan.", statusCode: StatusCodes.Status404NotFound);
+    }
+
+    if (job.Rooms is not { } rooms || job.RoomTypes is not { } roomTypes || job.Status is not (PlanJobStatus.Succeeded or PlanJobStatus.Failed))
+    {
+        return Results.Problem("The plan's rooms are not read yet; type them once it stops.", statusCode: StatusCodes.Status409Conflict);
+    }
+
+    if (RoomTypeCorrection.Apply(roomTypes, rooms, roomId, type) is not { } corrected)
+    {
+        return Results.Problem($"The plan has no room {roomId}.", statusCode: StatusCodes.Status404NotFound);
+    }
+
+    if (await jobs.CorrectRoomTypesAsync(id, corrected.RoomTypes, ct) is not { } updated)
+    {
+        return Results.Problem("The plan is being read now; type the room once it stops.", statusCode: StatusCodes.Status409Conflict);
+    }
+
+    await lessons.AddAsync(corrected.Labels, type, id, ct);
+    return Results.Ok(PlanResponse.From(updated));
+});
+
+// The plan's model as a 3D file (binary glTF), made by the Building service from the stored model.
+plans.MapGet("/{id:guid}/model.glb", async (Guid id, PlanJobStore jobs, BuildingClient building, CancellationToken ct) =>
+{
+    if (await jobs.GetAsync(id, ct) is not { } job)
+    {
+        return Results.Problem("No such plan.", statusCode: StatusCodes.Status404NotFound);
+    }
+
+    if (job.Model is not { } model)
+    {
+        return Results.Problem("The plan's model is not built yet.", statusCode: StatusCodes.Status409Conflict);
+    }
+
+    return Results.File(await building.GlbAsync(model, ct), "model/gltf-binary", $"{Path.GetFileNameWithoutExtension(job.FileName)}.glb");
+});
+
 plans.MapGet("/{id:guid}", async (Guid id, PlanJobStore jobs, CancellationToken ct) =>
     await jobs.GetAsync(id, ct) is { } job ? Results.Ok(PlanResponse.From(job)) : Results.Problem("No such plan.", statusCode: StatusCodes.Status404NotFound));
+
+// What the room-type step has learned from the architect, newest first.
+app.MapGet("/api/v1/lessons", async (LessonStore lessons, CancellationToken ct) =>
+    Results.Ok((await lessons.ListAsync(ct)).Reverse()));
 
 app.Run();
 
