@@ -136,6 +136,19 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             CHECK ((signature IS NULL) <> (code IS NULL))
         );
         ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS heights jsonb;
+        CREATE TABLE IF NOT EXISTS opening_lessons (
+            id         uuid PRIMARY KEY,
+            signature  text NOT NULL,
+            kind       text NOT NULL,
+            plan_id    uuid,
+            created_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE TABLE IF NOT EXISTS wall_lessons (
+            id         uuid PRIMARY KEY,
+            layer      text NOT NULL,
+            plan_id    uuid,
+            created_at timestamptz NOT NULL DEFAULT now()
+        );
         ALTER TABLE plan_jobs ADD CONSTRAINT plan_jobs_status_check CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'needs_scale'));
         """;
 
@@ -291,6 +304,26 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             """);
         command.Parameters.Add(new() { Value = id });
         command.Parameters.Add(new() { Value = fixtures.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
+        return await ReadAsync(command, ct);
+    }
+
+    /// <summary>
+    /// The architect's walls and openings replace those steps' answers. Everything read from them (rooms, heights, room
+    /// types, fixtures, model) is dropped and read again. Refused (null) while a worker runs the job or before the
+    /// openings exist.
+    /// </summary>
+    public async Task<PlanJob?> CorrectWallsAsync(Guid id, JsonElement walls, JsonElement openings, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand($"""
+            UPDATE plan_jobs
+            SET walls = $2, openings = $3, rooms = NULL, heights = NULL, room_types = NULL, fixtures = NULL, model = NULL,
+                status = 'queued', attempts = 0, run_after = now(), lease_until = NULL, error = NULL, updated_at = now()
+            WHERE id = $1 AND status IN ('succeeded', 'failed') AND walls IS NOT NULL AND openings IS NOT NULL
+            RETURNING {Columns}
+            """);
+        command.Parameters.Add(new() { Value = id });
+        command.Parameters.Add(new() { Value = walls.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
+        command.Parameters.Add(new() { Value = openings.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
         return await ReadAsync(command, ct);
     }
 

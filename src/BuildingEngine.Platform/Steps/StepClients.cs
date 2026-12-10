@@ -70,9 +70,10 @@ public sealed class ScaleClient(HttpClient http)
 /// <summary>The Walls service: vector page in, wall-candidates v1 out.</summary>
 public sealed class WallsClient(HttpClient http)
 {
-    public async Task<JsonElement> DetectAsync(JsonElement vectorPage, double metersPerPoint, CancellationToken ct)
+    /// <param name="lessons">Layers the architect showed are not walls, as <c>{ layer }</c>, oldest first.</param>
+    public async Task<JsonElement> DetectAsync(JsonElement vectorPage, double metersPerPoint, IEnumerable<object> lessons, CancellationToken ct)
     {
-        using var response = await http.PostAsJsonAsync(new Uri("api/v1/walls/detect", UriKind.Relative), new { page = vectorPage, metersPerPoint }, StepClient.Json, ct);
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/walls/detect", UriKind.Relative), new { page = vectorPage, metersPerPoint, lessons }, StepClient.Json, ct);
         await StepClient.EnsureSuccessAsync(response, "walls", ct);
         return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
     }
@@ -81,9 +82,10 @@ public sealed class WallsClient(HttpClient http)
 /// <summary>The Openings service: vector page and wall-candidates v1 in, opening-candidates v1 out.</summary>
 public sealed class OpeningsClient(HttpClient http)
 {
-    public async Task<JsonElement> ClassifyAsync(JsonElement vectorPage, JsonElement walls, CancellationToken ct)
+    /// <param name="lessons">Opening kinds the architect gave gap signatures, as <c>{ signature, kind }</c>, oldest first.</param>
+    public async Task<JsonElement> ClassifyAsync(JsonElement vectorPage, JsonElement walls, IEnumerable<object> lessons, CancellationToken ct)
     {
-        using var response = await http.PostAsJsonAsync(new Uri("api/v1/openings/classify", UriKind.Relative), new { page = vectorPage, walls }, StepClient.Json, ct);
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/openings/classify", UriKind.Relative), new { page = vectorPage, walls, lessons }, StepClient.Json, ct);
         await StepClient.EnsureSuccessAsync(response, "openings", ct);
         return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
     }
