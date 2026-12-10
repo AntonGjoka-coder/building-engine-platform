@@ -58,6 +58,11 @@ builder.Services.AddHttpClient<FixturesClient>((sp, c) =>
     c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.FixturesUrl;
     c.Timeout = TimeSpan.FromMinutes(5);
 });
+builder.Services.AddHttpClient<HeightsClient>((sp, c) =>
+{
+    c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.HeightsUrl;
+    c.Timeout = TimeSpan.FromMinutes(5);
+});
 builder.Services.AddHttpClient<BuildingClient>((sp, c) =>
 {
     c.BaseAddress = sp.GetRequiredService<IOptions<ServiceOptions>>().Value.BuildingUrl;

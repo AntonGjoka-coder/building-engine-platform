@@ -22,6 +22,8 @@ public sealed class ServiceOptions
     public Uri BuildingUrl { get; set; } = new("http://localhost:5107");
 
     public Uri FixturesUrl { get; set; } = new("http://localhost:5108");
+
+    public Uri HeightsUrl { get; set; } = new("http://localhost:5109");
 }
 
 /// <summary>A step service answered. <see cref="Permanent"/> when it refused the input (4xx): trying again will not help.</summary>
@@ -128,12 +130,23 @@ public sealed class FixturesClient(HttpClient http)
     }
 }
 
+/// <summary>The Heights service: page, walls and rooms in, plan-heights v1 (the heights the plan writes down) out.</summary>
+public sealed class HeightsClient(HttpClient http)
+{
+    public async Task<JsonElement> ReadAsync(JsonElement vectorPage, JsonElement walls, JsonElement rooms, CancellationToken ct)
+    {
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/heights/read", UriKind.Relative), new { page = vectorPage, walls, rooms }, StepClient.Json, ct);
+        await StepClient.EnsureSuccessAsync(response, "heights", ct);
+        return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
+    }
+}
+
 /// <summary>The Building service: the steps' answers in, building-model v1 out; a model in, a 3D file (binary glTF) out.</summary>
 public sealed class BuildingClient(HttpClient http)
 {
-    public async Task<JsonElement> AssembleAsync(JsonElement walls, JsonElement openings, JsonElement rooms, JsonElement roomTypes, JsonElement? fixtures, CancellationToken ct)
+    public async Task<JsonElement> AssembleAsync(JsonElement walls, JsonElement openings, JsonElement rooms, JsonElement roomTypes, JsonElement? fixtures, JsonElement? planHeights, CancellationToken ct)
     {
-        using var response = await http.PostAsJsonAsync(new Uri("api/v1/building/assemble", UriKind.Relative), new { walls, openings, rooms, roomTypes, fixtures }, StepClient.Json, ct);
+        using var response = await http.PostAsJsonAsync(new Uri("api/v1/building/assemble", UriKind.Relative), new { walls, openings, rooms, roomTypes, fixtures, planHeights }, StepClient.Json, ct);
         await StepClient.EnsureSuccessAsync(response, "building", ct);
         return await response.Content.ReadFromJsonAsync<JsonElement>(StepClient.Json, ct);
     }

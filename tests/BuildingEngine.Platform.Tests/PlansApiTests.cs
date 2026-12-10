@@ -130,9 +130,16 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
                         },
                         notes = new[] { "canned fixtures" },
                     });
+                case "heights":
+                    // Heights gets the page, the walls and the rooms.
+                    Assert.Equal("canned", body!["walls"]!["notes"]![0]!.GetValue<string>());
+                    Assert.Equal("canned rooms", body["rooms"]!["notes"]![0]!.GetValue<string>());
+                    Assert.NotNull(body["page"]!["segments"]);
+                    return Json(HttpStatusCode.OK, new { metersPerPoint = 0.035, notes = new[] { "canned heights" } });
                 case "building":
-                    // Building gets every answer, the room types and fixtures as the architect last left them.
+                    // Building gets every answer, the room types and fixtures as the architect last left them, and the heights.
                     Assert.Equal("canned rooms", body!["rooms"]!["notes"]![0]!.GetValue<string>());
+                    Assert.Equal("canned heights", body["planHeights"]!["notes"]![0]!.GetValue<string>());
                     return Json(HttpStatusCode.OK, new { frame = new { }, floors = new[] { new { roomTypes = body["roomTypes"], fixtures = body["fixtures"] } }, notes = new[] { "canned model" } });
                 case "rooms":
                     // Rooms gets the walls and the openings.
@@ -172,6 +179,7 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         b.UseSetting("Services:RoomTypesUrl", "http://roomtypes/");
         b.UseSetting("Services:BuildingUrl", "http://building/");
         b.UseSetting("Services:FixturesUrl", "http://fixtures/");
+        b.UseSetting("Services:HeightsUrl", "http://heights/");
         b.ConfigureServices(s =>
         {
             s.AddHttpClient<DocumentsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
@@ -182,6 +190,7 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
             s.AddHttpClient<RoomTypesClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<BuildingClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
             s.AddHttpClient<FixturesClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
+            s.AddHttpClient<HeightsClient>().ConfigurePrimaryHttpMessageHandler(() => steps);
         });
     });
 
@@ -234,13 +243,14 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Equal("canned rooms", plan["rooms"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal("canned room types", plan["roomTypes"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal("canned fixtures", plan["fixtures"]!["notes"]![0]!.GetValue<string>());
+        Assert.Equal("canned heights", plan["heights"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal("canned model", plan["model"]!["notes"]![0]!.GetValue<string>());
         Assert.Equal(3, plan["model"]!["floors"]![0]!["fixtures"]!["fixtures"]!.AsArray().Count);
         Assert.Equal(
             [
                 "POST documents/api/v1/documents", $"GET documents/api/v1/documents/{DocumentId}/pages/1/vector", "POST scale/api/v1/scale/resolve",
                 "POST walls/api/v1/walls/detect",
-                "POST openings/api/v1/openings/classify", "POST rooms/api/v1/rooms/detect",
+                "POST openings/api/v1/openings/classify", "POST rooms/api/v1/rooms/detect", "POST heights/api/v1/heights/read",
                 "POST roomtypes/api/v1/room-types/classify", "POST fixtures/api/v1/fixtures/detect", "POST building/api/v1/building/assemble",
             ],
             steps.Calls);
