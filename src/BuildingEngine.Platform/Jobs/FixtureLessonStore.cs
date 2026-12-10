@@ -19,7 +19,7 @@ public sealed class FixtureLessonStore(NpgsqlDataSource db)
         await using var batch = db.CreateBatch();
         foreach (var (signature, code, type) in lessons)
         {
-            var command = new NpgsqlBatchCommand("INSERT INTO fixture_lessons (id, signature, code, type, plan_id) VALUES ($1, $2, $3, $4, $5)");
+            var command = new NpgsqlBatchCommand("INSERT INTO fixture_lessons (id, signature, code, type, plan_id, created_at) VALUES ($1, $2, $3, $4, $5, clock_timestamp())");
             command.Parameters.Add(new() { Value = Guid.CreateVersion7() });
             command.Parameters.Add(new() { Value = (object?)signature ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
             command.Parameters.Add(new() { Value = (object?)code?.Trim() ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });

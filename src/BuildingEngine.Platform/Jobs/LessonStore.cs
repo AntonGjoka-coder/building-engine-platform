@@ -18,7 +18,7 @@ public sealed class LessonStore(NpgsqlDataSource db)
         await using var batch = db.CreateBatch();
         foreach (var label in labels.Where(l => !string.IsNullOrWhiteSpace(l)).Distinct(StringComparer.Ordinal))
         {
-            var command = new NpgsqlBatchCommand("INSERT INTO room_type_lessons (id, label, type, plan_id) VALUES ($1, $2, $3, $4)");
+            var command = new NpgsqlBatchCommand("INSERT INTO room_type_lessons (id, label, type, plan_id, created_at) VALUES ($1, $2, $3, $4, clock_timestamp())");
             command.Parameters.Add(new() { Value = Guid.CreateVersion7() });
             command.Parameters.Add(new() { Value = label.Trim() });
             command.Parameters.Add(new() { Value = type });
