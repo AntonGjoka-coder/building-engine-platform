@@ -32,6 +32,16 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         /// <summary>The lessons each Fixtures request carried.</summary>
         public List<JsonArray> FixtureLessonsSent { get; } = [];
 
+        /// <summary>The lessons each Walls and Openings request carried.</summary>
+        public List<JsonArray> WallLessonsSent { get; } = [];
+
+        public List<JsonArray> OpeningLessonsSent { get; } = [];
+
+        /// <summary>What Walls and Openings answer for walls and openings (none by default).</summary>
+        public object[] CannedWalls { get; set; } = [];
+
+        public object[] CannedOpenings { get; set; } = [];
+
         public int PageCount { get; set; } = 1;
 
         /// <summary>The scale the page shows, or null when the Scale service cannot read one.</summary>
@@ -93,8 +103,13 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
                 case "openings":
                     // Openings gets the walls Walls answered.
                     Assert.Equal("canned", body!["walls"]!["notes"]![0]!.GetValue<string>());
+                    lock (OpeningLessonsSent)
+                    {
+                        OpeningLessonsSent.Add(body["lessons"]!.AsArray());
+                    }
+
                     return Json(Openings, Openings == HttpStatusCode.OK
-                        ? new { metersPerPoint = 0.035, openings = Array.Empty<object>(), notes = new[] { "canned openings" } }
+                        ? new { metersPerPoint = 0.035, openings = CannedOpenings, notes = new[] { "canned openings" } }
                         : new { detail = "openings is down" });
                 case "roomtypes":
                     lock (LessonsSent)
@@ -149,8 +164,13 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
                         ? new { metersPerPoint = 0.035, rooms = new[] { new { id = 1, labels = new[] { "Dhoma prindërve", "12.5 m²" } } }, notes = new[] { "canned rooms" } }
                         : new { detail = "rooms is down" });
                 default:
+                    lock (WallLessonsSent)
+                    {
+                        WallLessonsSent.Add(body!["lessons"]!.AsArray());
+                    }
+
                     return Json(Walls, Walls == HttpStatusCode.OK
-                        ? new { metersPerPoint = body!["metersPerPoint"]!.GetValue<double>(), walls = Array.Empty<object>(), notes = new[] { "canned" } }
+                        ? new { metersPerPoint = body["metersPerPoint"]!.GetValue<double>(), walls = CannedWalls, notes = new[] { "canned" } }
                         : new { detail = "walls is down" });
             }
         }
@@ -566,6 +586,106 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Equal(2, lessons!.Count);
         var types = await client.GetFromJsonAsync<JsonArray>("/api/v1/fixture-types");
         Assert.Equal(4, types!.Count);
+    }
+
+    private static object CannedWall(int id, double y, string[] layers, params object[] gaps) => new
+    {
+        id, start = new { x = 0.0, y }, end = new { x = 100.0, y }, thickness = 5.0, thicknessMeters = 0.18, lengthMeters = 3.53, glazed = false,
+        segments = new[] { new { id, start = new { x = 0.0, y }, end = new { x = 100.0, y }, lengthMeters = 3.53 } }, gaps, layers,
+    };
+
+    private static object CannedOpening(int id, int wallId, string kind, string signature) => new
+    {
+        id, wallId, gapId = id, kind, start = new { x = 40.0, y = 0.0 }, end = new { x = 65.0, y = 0.0 }, widthMeters = 0.88, wallThicknessMeters = 0.18,
+        confidence = 0.5, evidence = "canned", swing = (object?)null, signature, source = "drawing",
+    };
+
+    [Fact]
+    public async Task The_architect_edits_walls_and_openings_the_plan_is_read_again_and_later_plans_learn_from_it()
+    {
+        var steps = new FakeSteps
+        {
+            CannedWalls =
+            [
+                CannedWall(1, 0, ["A-WALL"], new { id = 1, start = new { x = 40.0, y = 0.0 }, end = new { x = 65.0, y = 0.0 }, widthMeters = 0.88 }),
+                CannedWall(2, 50, ["A-WALL"]),
+                CannedWall(3, 90, ["0-FRAME", "A-WALL"]),
+                CannedWall(4, 95, ["0-BOX"]),
+            ],
+            CannedOpenings = [CannedOpening(1, 1, "passage", "w90-t18-arc0-g0-dl0-wl0")],
+        };
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var worker = platform.Services.GetRequiredService<PlanJobWorker>();
+        var first = (await Post(client, "1:100", HttpStatusCode.Accepted))["id"]!.GetValue<Guid>();
+        object[] Edit(params object[] walls) => walls;
+        var p = (double x, double y) => new { x, y };
+
+        // Not while the plan is being read; not with walls it does not have or without a thickness for a new wall.
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/walls", new { walls = Edit() })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/walls",
+            new { walls = Edit(new { id = 9, start = p(0, 0), end = p(100, 0) }) })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/walls",
+            new { walls = Edit(new { start = p(0, 0), end = p(100, 0) }) })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync($"/api/v1/plans/{first}/walls", new
+        {
+            walls = Edit(new
+            {
+                id = 1, start = p(0, 0), end = p(100, 0),
+                openings = new object[] { new { kind = "door", start = p(10, 0), end = p(40, 0) }, new { kind = "window", start = p(30, 0), end = p(50, 0) } },
+            }),
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PutAsJsonAsync($"/api/v1/plans/{Guid.NewGuid()}/walls", new { walls = Edit() })).StatusCode);
+
+        // The passage becomes a door and a window is added on wall 1; wall 2 is moved; walls 3 and 4 are deleted; a wall is drawn.
+        var edited = await client.PutAsJsonAsync($"/api/v1/plans/{first}/walls", new
+        {
+            walls = Edit(
+                new
+                {
+                    id = 1, start = p(0, 0), end = p(100, 0),
+                    openings = new object[] { new { id = 1, kind = "door", start = p(40, 3), end = p(65, -3) }, new { kind = "window", start = p(75, 0), end = p(95, 0) } },
+                },
+                new { id = 2, start = p(0, 55), end = p(100, 55) },
+                new { start = p(0, 0), end = p(0, 55), thicknessMeters = 0.25 }),
+        });
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+        var queued = await edited.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("queued", queued!["status"]!.GetValue<string>());
+        Assert.Null(queued["rooms"]);
+        await worker.RunOneAsync(CancellationToken.None);
+
+        var plan = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{first}");
+        Assert.Equal("succeeded", plan!["status"]!.GetValue<string>());
+        var walls = plan["walls"]!["walls"]!.AsArray();
+        Assert.Equal([1, 2, 3], walls.Select(w => w!["id"]!.GetValue<int>()));
+        Assert.Equal(3, walls[0]!["segments"]!.AsArray().Count);
+        Assert.Equal(2, walls[0]!["gaps"]!.AsArray().Count);
+        Assert.Equal(55.0, walls[1]!["start"]!["y"]!.GetValue<double>());
+        Assert.Equal((0.25, 1), (walls[2]!["thicknessMeters"]!.GetValue<double>(), walls[2]!["segments"]!.AsArray().Count));
+        var openings = plan["openings"]!["openings"]!.AsArray();
+        Assert.Equal([("door", "architect", 1), ("window", "architect", 1)],
+            openings.Select(o => (o!["kind"]!.GetValue<string>(), o["source"]!.GetValue<string>(), o["wallId"]!.GetValue<int>())));
+        Assert.Equal(0.0, openings[0]!["start"]!["y"]!.GetValue<double>());
+
+        // Walls and Openings were not asked again; Rooms and the steps after it were.
+        Assert.Single(steps.Calls, c => c.StartsWith("POST walls", StringComparison.Ordinal));
+        Assert.Single(steps.Calls, c => c.StartsWith("POST openings", StringComparison.Ordinal));
+        Assert.Equal(2, steps.Calls.Count(c => c.StartsWith("POST rooms", StringComparison.Ordinal)));
+        Assert.Equal(2, steps.Calls.Count(c => c.StartsWith("POST building", StringComparison.Ordinal)));
+
+        // The next plan sends what was learned: the passage's signature is a door; the deleted walls' 0-BOX and 0-FRAME
+        // layers are not walls (no kept wall is drawn on them). A-WALL is never learned.
+        await Post(client, "1:100", HttpStatusCode.Accepted);
+        await worker.RunOneAsync(CancellationToken.None);
+        Assert.Empty(steps.WallLessonsSent[0]);
+        Assert.Equal(["0-BOX", "0-FRAME"], steps.WallLessonsSent[1].Select(l => l!["layer"]!.GetValue<string>()).Order());
+        Assert.Equal([("w90-t18-arc0-g0-dl0-wl0", "door")], steps.OpeningLessonsSent[1].Select(l => (l!["signature"]!.GetValue<string>(), l["kind"]!.GetValue<string>())));
+
+        var lessons = await client.GetFromJsonAsync<JsonObject>("/api/v1/wall-lessons");
+        Assert.Equal(2, lessons!["walls"]!.AsArray().Count);
+        Assert.Single(lessons["openings"]!.AsArray());
     }
 
     [Fact]

@@ -4,7 +4,7 @@ using BuildingEngine.Platform.Steps;
 namespace BuildingEngine.Platform.Jobs;
 
 /// <summary>
-/// Runs plan jobs: fetch the page from Documents, read its scale (Scale), then run Walls, Openings, Rooms, Heights,
+/// Runs plan jobs: fetch the page from Documents, read its scale (Scale), then run Walls and Openings (with the architect's lessons), Rooms, Heights,
 /// RoomTypes and Fixtures (each with the architect's lessons) and Building in order, each with the answers of the steps before it. Each answer is stored as it comes, so a retry skips the steps already
 /// done. A scale given with the upload (or by the architect) wins over the page's; when there is none and the page's
 /// cannot be read, the job waits for the architect.
@@ -88,8 +88,17 @@ public sealed partial class PlanJobWorker(IServiceScopeFactory scopes, JobOption
                 }
             }
 
-            var walls = await Step(PlanStep.Walls, job.Walls, () => services.GetRequiredService<WallsClient>().DetectAsync(page, metersPerPoint.Value, ct));
-            var openings = await Step(PlanStep.Openings, job.Openings, () => services.GetRequiredService<OpeningsClient>().ClassifyAsync(page, walls, ct));
+            var geometryLessons = services.GetRequiredService<WallLessonStore>();
+            var walls = await Step(PlanStep.Walls, job.Walls, async () =>
+            {
+                var lessons = await geometryLessons.WallsAsync(ct);
+                return await services.GetRequiredService<WallsClient>().DetectAsync(page, metersPerPoint.Value, lessons.Select(l => (object)new { layer = l.Layer }), ct);
+            });
+            var openings = await Step(PlanStep.Openings, job.Openings, async () =>
+            {
+                var lessons = await geometryLessons.OpeningsAsync(ct);
+                return await services.GetRequiredService<OpeningsClient>().ClassifyAsync(page, walls, lessons.Select(l => (object)new { signature = l.Signature, kind = l.Kind }), ct);
+            });
             var rooms = await Step(PlanStep.Rooms, job.Rooms, () => services.GetRequiredService<RoomsClient>().DetectAsync(page, walls, openings, ct));
             var heights = await Step(PlanStep.Heights, job.Heights, () => services.GetRequiredService<HeightsClient>().ReadAsync(page, walls, rooms, ct));
             var roomTypes = await Step(PlanStep.RoomTypes, job.RoomTypes, async () =>
