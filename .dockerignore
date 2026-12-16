@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+**/TestResults/
+**/node_modules/
+.git/
+storage/
+data/

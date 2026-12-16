@@ -1,0 +1,27 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+TestResults/
+# Node
+node_modules/
+dist/
+.vite/
+# Env and secrets
+.env
+.env.*
+!.env.example
+appsettings.*.local.json
+secrets.json
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+# Data
+/storage/
+*.log
+/src/*/data/

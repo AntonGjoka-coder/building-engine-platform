@@ -1,9 +1,9 @@
-# Build from the repository root: docker build -f services/platform/Dockerfile .
+# Build from the repository root: docker build -t building-engine-platform .
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY global.json Directory.Build.props .editorconfig ./
-COPY services/platform/src/ services/platform/src/
-RUN dotnet publish services/platform/src/BuildingEngine.Platform/BuildingEngine.Platform.csproj -c Release -o /app
+COPY src/ src/
+RUN dotnet publish src/BuildingEngine.Platform/BuildingEngine.Platform.csproj -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
