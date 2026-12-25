@@ -81,7 +81,8 @@ public sealed record PlanJob(
     JsonElement? Heights,
     JsonElement? Model,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    JsonElement? Kept = null);
 
 /// <summary>
 /// The platform's job queue, a table in its own PostgreSQL database. Workers claim the oldest due job with
@@ -136,10 +137,24 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             CHECK ((signature IS NULL) <> (code IS NULL))
         );
         ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS heights jsonb;
+        CREATE TABLE IF NOT EXISTS opening_lessons (
+            id         uuid PRIMARY KEY,
+            signature  text NOT NULL,
+            kind       text NOT NULL,
+            plan_id    uuid,
+            created_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE TABLE IF NOT EXISTS wall_lessons (
+            id         uuid PRIMARY KEY,
+            layer      text NOT NULL,
+            plan_id    uuid,
+            created_at timestamptz NOT NULL DEFAULT now()
+        );
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS kept jsonb;
         ALTER TABLE plan_jobs ADD CONSTRAINT plan_jobs_status_check CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'needs_scale'));
         """;
 
-    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, attempts, error, scale, walls, openings, rooms, room_types, fixtures, heights, model, created_at, updated_at";
+    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, attempts, error, scale, walls, openings, rooms, room_types, fixtures, heights, model, created_at, updated_at, kept";
 
     public async Task MigrateAsync(CancellationToken ct)
     {
@@ -242,7 +257,7 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         await using var command = db.CreateCommand($"""
             UPDATE plan_jobs
             SET scale_denominator = $2, meters_per_point = $3, scale_source = 'architect', status = 'queued', attempts = 0,
-                run_after = now(), lease_until = NULL, error = NULL, walls = NULL, openings = NULL, rooms = NULL, room_types = NULL, fixtures = NULL, heights = NULL, model = NULL, updated_at = now()
+                run_after = now(), lease_until = NULL, error = NULL, walls = NULL, openings = NULL, rooms = NULL, room_types = NULL, fixtures = NULL, heights = NULL, model = NULL, kept = NULL, updated_at = now()
             WHERE id = $1 AND status <> 'running'
             RETURNING {Columns}
             """);
@@ -291,6 +306,28 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             """);
         command.Parameters.Add(new() { Value = id });
         command.Parameters.Add(new() { Value = fixtures.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
+        return await ReadAsync(command, ct);
+    }
+
+    /// <summary>
+    /// The architect's walls and openings replace those steps' answers. Everything read from them (rooms, heights, room
+    /// types, fixtures, model) is dropped and read again; <paramref name="kept"/> is the architect's own work on the rooms
+    /// and fixtures, put back as they are read (see <see cref="Plans.ArchitectWork"/>). Refused (null) while a worker runs the job or before the
+    /// openings exist.
+    /// </summary>
+    public async Task<PlanJob?> CorrectWallsAsync(Guid id, JsonElement walls, JsonElement openings, JsonElement? kept, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand($"""
+            UPDATE plan_jobs
+            SET walls = $2, openings = $3, rooms = NULL, heights = NULL, room_types = NULL, fixtures = NULL, model = NULL, kept = $4,
+                status = 'queued', attempts = 0, run_after = now(), lease_until = NULL, error = NULL, updated_at = now()
+            WHERE id = $1 AND status IN ('succeeded', 'failed') AND walls IS NOT NULL AND openings IS NOT NULL
+            RETURNING {Columns}
+            """);
+        command.Parameters.Add(new() { Value = id });
+        command.Parameters.Add(new() { Value = walls.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
+        command.Parameters.Add(new() { Value = openings.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
+        command.Parameters.Add(new() { Value = (object?)kept?.GetRawText() ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Jsonb });
         return await ReadAsync(command, ct);
     }
 
@@ -373,7 +410,8 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             await Json(16),
             await Json(17),
             reader.GetFieldValue<DateTimeOffset>(18),
-            reader.GetFieldValue<DateTimeOffset>(19));
+            reader.GetFieldValue<DateTimeOffset>(19),
+            await Json(20));
     }
 
     public static string StatusName(PlanJobStatus status) => status == PlanJobStatus.NeedsScale ? "needs_scale" : status.ToString().ToLowerInvariant();

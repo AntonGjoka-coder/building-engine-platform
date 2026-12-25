@@ -16,6 +16,7 @@ builder.Services.AddOptions<ServiceOptions>().Bind(builder.Configuration.GetSect
 builder.Services.AddScoped<PlanJobStore>();
 builder.Services.AddScoped<LessonStore>();
 builder.Services.AddScoped<FixtureLessonStore>();
+builder.Services.AddScoped<WallLessonStore>();
 builder.Services.AddSingleton<PlanJobWorker>();
 if (builder.Configuration.GetValue("Jobs:RunWorker", true))
 {
@@ -213,6 +214,36 @@ plans.MapPut("/{id:guid}/fixtures", async (Guid id, SetFixturesRequest request, 
     return Results.Ok(PlanResponse.From(updated));
 });
 
+// The architect's walls and openings: every wall of the plan as they left it (moved, added, deleted, thicker) with its
+// openings (added, deleted, moved, another kind). Rooms and everything after them are read again, keeping the fixtures
+// the architect edited and the room types they gave; opening kinds they
+// changed and layers of walls they deleted become lessons for later plans.
+plans.MapPut("/{id:guid}/walls", async (Guid id, SetWallsRequest request, PlanJobStore jobs, WallLessonStore lessons, CancellationToken ct) =>
+{
+    if (await jobs.GetAsync(id, ct) is not { } job)
+    {
+        return Results.Problem("No such plan.", statusCode: StatusCodes.Status404NotFound);
+    }
+
+    if (job.Walls is not { } walls || job.Openings is not { } openings || job.Status is not (PlanJobStatus.Succeeded or PlanJobStatus.Failed))
+    {
+        return Results.Problem("The plan's walls are not read yet; edit them once it stops.", statusCode: StatusCodes.Status409Conflict);
+    }
+
+    if (WallCorrection.Apply(walls, openings, request.Walls ?? [], out var problem) is not { } corrected)
+    {
+        return Results.Problem(problem, statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    if (await jobs.CorrectWallsAsync(id, corrected.Walls, corrected.Openings, ArchitectWork.Keep(job), ct) is not { } updated)
+    {
+        return Results.Problem("The plan is being read now; edit the walls once it stops.", statusCode: StatusCodes.Status409Conflict);
+    }
+
+    await lessons.AddAsync(corrected.Lessons.Openings, corrected.Lessons.NotWallLayers, id, ct);
+    return Results.Ok(PlanResponse.From(updated));
+});
+
 // The plan's model as a 3D file (binary glTF), made by the Building service from the stored model.
 plans.MapGet("/{id:guid}/model.glb", async (Guid id, PlanJobStore jobs, BuildingClient building, CancellationToken ct) =>
 {
@@ -239,6 +270,13 @@ app.MapGet("/api/v1/lessons", async (LessonStore lessons, CancellationToken ct) 
 // What the Fixtures step has learned from the architect, newest first.
 app.MapGet("/api/v1/fixture-lessons", async (FixtureLessonStore lessons, CancellationToken ct) =>
     Results.Ok((await lessons.ListAsync(ct)).Reverse()));
+
+// What the Walls and Openings steps have learned from the architect, newest first.
+app.MapGet("/api/v1/wall-lessons", async (WallLessonStore lessons, CancellationToken ct) => Results.Ok(new
+{
+    walls = (await lessons.WallsAsync(ct)).Reverse(),
+    openings = (await lessons.OpeningsAsync(ct)).Reverse(),
+}));
 
 // The fixture types with their category and usual size, from the Fixtures service.
 app.MapGet("/api/v1/fixture-types", async (FixturesClient fixtures, CancellationToken ct) => Results.Ok(await fixtures.CatalogAsync(ct)));

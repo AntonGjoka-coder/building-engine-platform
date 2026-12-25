@@ -143,6 +143,13 @@ public static class FixtureCorrection
         }
 
         answer["fixtures"] = result;
+        var notes = answer["notes"] as JsonArray ?? [];
+        if (!notes.Any(n => n?.GetValue<string>() == ArchitectWork.FixturesNote))
+        {
+            notes.Add(ArchitectWork.FixturesNote);
+        }
+
+        answer["notes"] = notes.DeepClone();
         return (JsonSerializer.SerializeToElement(answer), lessons);
     }
 
