@@ -215,7 +215,8 @@ plans.MapPut("/{id:guid}/fixtures", async (Guid id, SetFixturesRequest request, 
 });
 
 // The architect's walls and openings: every wall of the plan as they left it (moved, added, deleted, thicker) with its
-// openings (added, deleted, moved, another kind). Rooms and everything after them are read again; opening kinds they
+// openings (added, deleted, moved, another kind). Rooms and everything after them are read again, keeping the fixtures
+// the architect edited and the room types they gave; opening kinds they
 // changed and layers of walls they deleted become lessons for later plans.
 plans.MapPut("/{id:guid}/walls", async (Guid id, SetWallsRequest request, PlanJobStore jobs, WallLessonStore lessons, CancellationToken ct) =>
 {
@@ -234,7 +235,7 @@ plans.MapPut("/{id:guid}/walls", async (Guid id, SetWallsRequest request, PlanJo
         return Results.Problem(problem, statusCode: StatusCodes.Status400BadRequest);
     }
 
-    if (await jobs.CorrectWallsAsync(id, corrected.Walls, corrected.Openings, ct) is not { } updated)
+    if (await jobs.CorrectWallsAsync(id, corrected.Walls, corrected.Openings, ArchitectWork.Keep(job), ct) is not { } updated)
     {
         return Results.Problem("The plan is being read now; edit the walls once it stops.", statusCode: StatusCodes.Status409Conflict);
     }

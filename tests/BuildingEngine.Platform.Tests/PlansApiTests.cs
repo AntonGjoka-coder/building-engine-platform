@@ -42,6 +42,9 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
 
         public object[] CannedOpenings { get; set; } = [];
 
+        /// <summary>What Rooms answers for rooms: one named room without an outline by default.</summary>
+        public object[] CannedRooms { get; set; } = [new { id = 1, labels = new[] { "Dhoma prindërve", "12.5 m²" } }];
+
         public int PageCount { get; set; } = 1;
 
         /// <summary>The scale the page shows, or null when the Scale service cannot read one.</summary>
@@ -161,7 +164,7 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
                     Assert.Equal("canned", body!["walls"]!["notes"]![0]!.GetValue<string>());
                     Assert.Equal("canned openings", body["openings"]!["notes"]![0]!.GetValue<string>());
                     return Json(Rooms, Rooms == HttpStatusCode.OK
-                        ? new { metersPerPoint = 0.035, rooms = new[] { new { id = 1, labels = new[] { "Dhoma prindërve", "12.5 m²" } } }, notes = new[] { "canned rooms" } }
+                        ? new { metersPerPoint = 0.035, rooms = CannedRooms, notes = new[] { "canned rooms" } }
                         : new { detail = "rooms is down" });
                 default:
                     lock (WallLessonsSent)
@@ -688,6 +691,54 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Single(lessons["openings"]!.AsArray());
     }
 
+    /// <summary>Run by <see cref="WallEditTests"/> on a database of its own: the lessons it leaves would reach the other tests' plans.</summary>
+    internal async Task CheckAWallEditKeepsTheArchitectsWork()
+    {
+        static object Room(int id, double x0, double x1) => new
+        {
+            id, labels = Array.Empty<string>(),
+            centerline = new[] { new { x = x0, y = 0.0 }, new { x = x1, y = 0.0 }, new { x = x1, y = 50.0 }, new { x = x0, y = 50.0 } },
+        };
+        var steps = new FakeSteps { CannedWalls = [CannedWall(1, 0, ["A-WALL"])], CannedRooms = [Room(1, 0, 100)] };
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var worker = platform.Services.GetRequiredService<PlanJobWorker>();
+        var id = (await Post(client, "1:100", HttpStatusCode.Accepted))["id"]!.GetValue<Guid>();
+        await worker.RunOneAsync(CancellationToken.None);
+
+        // The architect types the unnamed room, deletes two of the three fixtures and moves the fridge.
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/v1/plans/{id}/rooms/1/type", new { type = "kitchen" })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/v1/plans/{id}/fixtures",
+            new { fixtures = new[] { new { id = 2, type = "fridge", position = new { x = 60, y = 20 } } } })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+
+        // A wall edit splits the room; the rooms are numbered again. Twice: what was kept once is kept again.
+        steps.CannedRooms = [Room(1, 0, 40), Room(2, 40, 100)];
+        for (var round = 0; round < 2; round++)
+        {
+            var edited = await client.PutAsJsonAsync($"/api/v1/plans/{id}/walls",
+                new { walls = new[] { new { id = 1, start = new { x = 0, y = 0 }, end = new { x = 100 + round, y = 0 } } } });
+            Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+            await worker.RunOneAsync(CancellationToken.None);
+
+            var plan = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{id}");
+            Assert.Equal("succeeded", plan!["status"]!.GetValue<string>());
+            var fridge = Assert.Single(plan["fixtures"]!["fixtures"]!.AsArray())!;
+            Assert.Equal(("fridge", 60.0, 2), (fridge["type"]!.GetValue<string>(), fridge["position"]!["x"]!.GetValue<double>(), fridge["roomId"]!.GetValue<int>()));
+            var typed = plan["roomTypes"]!["rooms"]!.AsArray().Single(r => r!["roomId"]!.GetValue<int>() == 2)!;
+            Assert.Equal(("kitchen", "architect"), (typed["type"]!.GetValue<string>(), typed["source"]!.GetValue<string>()));
+        }
+
+        Assert.Single(steps.Calls, c => c.StartsWith("POST fixtures", StringComparison.Ordinal));
+
+        // A new scale reads the plan from the start: nothing is kept.
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/v1/plans/{id}/scale", new { scale = "1:50" })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+        var fresh = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{id}");
+        Assert.Equal(3, fresh!["fixtures"]!["fixtures"]!.AsArray().Count);
+    }
+
     [Fact]
     public async Task Lists_plans_newest_first_and_serves_the_model_as_a_3d_file()
     {
@@ -706,4 +757,10 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Equal(id, list![0]!["id"]!.GetValue<Guid>());
         Assert.Null(list[0]!["walls"]);
     }
+}
+
+public sealed class WallEditTests(TestDatabase database) : IClassFixture<TestDatabase>
+{
+    [Fact]
+    public Task A_wall_edit_keeps_the_fixtures_and_room_types_the_architect_gave() => new PlansApiTests(database).CheckAWallEditKeepsTheArchitectsWork();
 }

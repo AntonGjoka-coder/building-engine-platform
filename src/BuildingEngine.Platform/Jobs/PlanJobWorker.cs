@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BuildingEngine.Platform.Plans;
 using BuildingEngine.Platform.Steps;
 
 namespace BuildingEngine.Platform.Jobs;
@@ -104,10 +105,16 @@ public sealed partial class PlanJobWorker(IServiceScopeFactory scopes, JobOption
             var roomTypes = await Step(PlanStep.RoomTypes, job.RoomTypes, async () =>
             {
                 var lessons = await services.GetRequiredService<LessonStore>().ListAsync(ct);
-                return await services.GetRequiredService<RoomTypesClient>().ClassifyAsync(rooms, lessons.Select(l => (object)new { label = l.Label, type = l.Type }), ct);
+                var read = await services.GetRequiredService<RoomTypesClient>().ClassifyAsync(rooms, lessons.Select(l => (object)new { label = l.Label, type = l.Type }), ct);
+                return ArchitectWork.RoomTypes(job.Kept, rooms, read);
             });
             var fixtures = await Step(PlanStep.Fixtures, job.Fixtures, async () =>
             {
+                if (ArchitectWork.Fixtures(job.Kept, rooms) is { } theirs)
+                {
+                    return theirs;
+                }
+
                 var lessons = await services.GetRequiredService<FixtureLessonStore>().ListAsync(ct);
                 return await services.GetRequiredService<FixturesClient>().DetectAsync(page, rooms, walls, roomTypes,
                     lessons.Select(l => (object)new { signature = l.Signature, code = l.Code, type = l.Type }), ct);
