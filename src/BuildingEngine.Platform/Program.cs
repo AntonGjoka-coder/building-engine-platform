@@ -92,6 +92,7 @@ var plans = app.MapGroup("/api/v1/plans");
 
 // Upload a plan and queue its reading (scale, walls, openings, rooms). The scale is optional: without it the page's own is used.
 plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string? scale, [Microsoft.AspNetCore.Mvc.FromForm] int? page,
+    [Microsoft.AspNetCore.Mvc.FromForm] string? symbols,
     DocumentsClient documents, PlanJobStore jobs, CancellationToken ct) =>
 {
     Scale? given = null;
@@ -103,6 +104,20 @@ plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] st
         }
 
         given = s;
+    }
+
+    // The codes the uploader draws things with, as {"BOJ": "water_heater"}.
+    Dictionary<string, string>? codes = null;
+    if (!string.IsNullOrWhiteSpace(symbols))
+    {
+        try
+        {
+            codes = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(symbols);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return Results.Problem("symbols must be a JSON object of fixture types by code.", statusCode: StatusCodes.Status400BadRequest);
+        }
     }
 
     UploadedDocument document;
@@ -129,7 +144,7 @@ plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] st
 
     // The name it was uploaded with now: Documents keeps one copy of a file, under the name it first came with.
     var fileName = Path.GetFileName(file.FileName) is { Length: > 0 } name ? name : document.FileName;
-    var job = await jobs.EnqueueAsync(document.Id, fileName, pageNumber, given?.Denominator, given?.MetersPerPoint, ct);
+    var job = await jobs.EnqueueAsync(document.Id, fileName, pageNumber, given?.Denominator, given?.MetersPerPoint, ct, codes);
     return Results.Accepted($"/api/v1/plans/{job.Id}", PlanResponse.From(job));
 }).DisableAntiforgery();
 

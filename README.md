@@ -8,10 +8,32 @@ and an opening's `material` go with `PUT /api/v1/plans/{id}/walls`; each room's 
 `PUT /api/v1/plans/{id}/room-builds`, answered as `roomBuilds`. Later edits keep them; a new scale reads the plan from the
 start and drops them with the other edits.
 
+## Companies service
+
+`src/BuildingEngine.Companies` is the business side: construction companies with their users and roles, projects, price
+catalog, construction cost, sale prices, the public page of each company and what its clients ask. **It is the only service
+the web may reach.** The editor's `/api/v1/plans` calls go through it too: it checks who is asking and that the plan is of
+their project, then passes them on to the Platform, which has no sign-in of its own.
+
+- A project goes `plan` → `review` → `costing` → `pricing` → `published`. The plan can be edited only in the first; the
+  cost is kept as it was when it was approved.
+- A catalog item says what of the building it is counted from (`basis`, `match`) and how much goes on one (`norm`). Prices
+  and structural norms are never assumed: what is missing is listed, and the cost cannot be approved without it.
+- The catalog's symbols (`BOJ`) are sent with each plan, so the reading knows what they stand for. Naming an unknown drawing
+  is remembered for the company's later plans.
+- Sold apartments show on the building, not inside. A client may change only walls that are wholly inside the apartment.
+- No e-mail is sent: invitations and a client's request are opened with a link the page shows once.
+
+Settings: `ConnectionStrings:Companies`, `Services:PlatformUrl`, `Services:BuildingUrl`, `Uploads:MaxBytes`, `RateLimits`.
+
+## Run
+
 ```bash
 dotnet test BuildingEngine.Platform.slnx
 dotnet run --project src/BuildingEngine.Platform   # http://localhost:5100
+dotnet run --project src/BuildingEngine.Companies  # http://localhost:5110
 docker build -t building-engine-platform .
+docker build -f Dockerfile.companies -t building-engine-companies .
 ```
 
 The tests need PostgreSQL: set `ENGINE_TEST_DB` to a server connection string (see the test project's `TestDatabase.cs`).

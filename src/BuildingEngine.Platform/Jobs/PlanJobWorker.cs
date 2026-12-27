@@ -116,8 +116,11 @@ public sealed partial class PlanJobWorker(IServiceScopeFactory scopes, JobOption
                 }
 
                 var lessons = await services.GetRequiredService<FixtureLessonStore>().ListAsync(ct);
+                // The plan's own symbols come last: the latest word on a code wins.
+                var symbols = await store.SymbolsAsync(job.Id, ct);
                 return await services.GetRequiredService<FixturesClient>().DetectAsync(page, rooms, walls, roomTypes,
-                    lessons.Select(l => (object)new { signature = l.Signature, code = l.Code, type = l.Type }), ct);
+                    lessons.Select(l => (object)new { signature = l.Signature, code = l.Code, type = l.Type })
+                        .Concat(symbols.Select(s => (object)new { signature = (string?)null, code = s.Key, type = s.Value })), ct);
             });
             await Step(PlanStep.Model, job.Model, () => services.GetRequiredService<BuildingClient>().AssembleAsync(walls, openings, rooms, roomTypes, fixtures, heights, ct));
             await store.SucceedAsync(job.Id, ct);

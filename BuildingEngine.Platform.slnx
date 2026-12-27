@@ -5,11 +5,14 @@
     <File Path="global.json" />
     <File Path="README.md" />
     <File Path="Dockerfile" />
+    <File Path="Dockerfile.companies" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/BuildingEngine.Companies/BuildingEngine.Companies.csproj" />
     <Project Path="src/BuildingEngine.Platform/BuildingEngine.Platform.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/BuildingEngine.Companies.Tests/BuildingEngine.Companies.Tests.csproj" />
     <Project Path="tests/BuildingEngine.Platform.Tests/BuildingEngine.Platform.Tests.csproj" />
   </Folder>
 </Solution>

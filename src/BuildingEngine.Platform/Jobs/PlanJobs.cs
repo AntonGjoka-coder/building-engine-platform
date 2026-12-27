@@ -153,6 +153,7 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         );
         ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS kept jsonb;
         ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS room_builds jsonb;
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS symbols jsonb;
         ALTER TABLE plan_jobs ADD CONSTRAINT plan_jobs_status_check CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'needs_scale'));
         """;
 
@@ -165,11 +166,12 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
     }
 
     /// <summary>Queues a page. With no scale, the Scale step reads it from the page.</summary>
-    public async Task<PlanJob> EnqueueAsync(Guid documentId, string fileName, int page, int? scaleDenominator, double? metersPerPoint, CancellationToken ct)
+    /// <param name="symbols">What the codes on this plan stand for, fixture type by code, for this plan alone.</param>
+    public async Task<PlanJob> EnqueueAsync(Guid documentId, string fileName, int page, int? scaleDenominator, double? metersPerPoint, CancellationToken ct, IReadOnlyDictionary<string, string>? symbols = null)
     {
         await using var command = db.CreateCommand($"""
-            INSERT INTO plan_jobs (id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source)
-            VALUES ($1, 'queued', $2, $3, $4, $5, $6, CASE WHEN $5 IS NULL THEN NULL ELSE 'given' END)
+            INSERT INTO plan_jobs (id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, symbols)
+            VALUES ($1, 'queued', $2, $3, $4, $5, $6, CASE WHEN $5 IS NULL THEN NULL ELSE 'given' END, $7)
             RETURNING {Columns}
             """);
         command.Parameters.Add(new() { Value = Guid.CreateVersion7() });
@@ -178,7 +180,16 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         command.Parameters.Add(new() { Value = page });
         command.Parameters.Add(new() { Value = (object?)scaleDenominator ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Integer });
         command.Parameters.Add(new() { Value = (object?)metersPerPoint ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Double });
+        command.Parameters.Add(new() { Value = symbols is { Count: > 0 } ? JsonSerializer.Serialize(symbols) : DBNull.Value, NpgsqlDbType = NpgsqlDbType.Jsonb });
         return (await ReadAsync(command, ct))!;
+    }
+
+    /// <summary>What the uploader said the codes on the plan stand for; empty when they said nothing.</summary>
+    public async Task<IReadOnlyDictionary<string, string>> SymbolsAsync(Guid id, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand("SELECT symbols FROM plan_jobs WHERE id = $1");
+        command.Parameters.Add(new() { Value = id });
+        return await command.ExecuteScalarAsync(ct) is string json ? JsonSerializer.Deserialize<Dictionary<string, string>>(json)! : new Dictionary<string, string>();
     }
 
     public async Task<PlanJob?> GetAsync(Guid id, CancellationToken ct)

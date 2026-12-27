@@ -533,6 +533,37 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
     }
 
     [Fact]
+    public async Task What_the_uploader_says_the_symbols_stand_for_reaches_the_fixtures_step_for_that_plan_only()
+    {
+        var steps = new FakeSteps();
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var worker = platform.Services.GetRequiredService<PlanJobWorker>();
+        async Task<HttpStatusCode> Upload(string? symbols)
+        {
+            using var file = new ByteArrayContent("%PDF"u8.ToArray());
+            using var form = new MultipartFormDataContent { { file, "file", "plan.pdf" }, { new StringContent("1:100"), "scale" } };
+            if (symbols is not null)
+            {
+                form.Add(new StringContent(symbols), "symbols");
+            }
+
+            using var response = await client.PostAsync("/api/v1/plans", form);
+            return response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, await Upload("[1]"));
+        Assert.Equal(HttpStatusCode.Accepted, await Upload("""{"BOJ-X":"water_heater"}"""));
+        await worker.RunOneAsync(CancellationToken.None);
+        Assert.Equal(HttpStatusCode.Accepted, await Upload(null));
+        await worker.RunOneAsync(CancellationToken.None);
+
+        var last = steps.FixtureLessonsSent[^2][^1]!;
+        Assert.Equal(("BOJ-X", "water_heater"), (last["code"]!.GetValue<string>(), last["type"]!.GetValue<string>()));
+        Assert.DoesNotContain(steps.FixtureLessonsSent[^1], l => l!["code"]?.GetValue<string>() == "BOJ-X");
+    }
+
+    [Fact]
     public async Task The_architect_edits_the_fixtures_the_model_is_built_again_and_later_plans_learn_from_it()
     {
         var steps = new FakeSteps();

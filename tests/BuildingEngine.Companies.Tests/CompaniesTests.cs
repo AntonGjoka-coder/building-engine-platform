@@ -1,0 +1,253 @@
+using System.Net;
+using System.Text.Json.Nodes;
+
+namespace BuildingEngine.Companies.Tests;
+
+public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDatabase>, IDisposable
+{
+    private readonly FakeEngine engine = new();
+    private Service? running;
+
+    private Service Service => running ??= new Service(database, engine);
+
+    public void Dispose()
+    {
+        running?.Dispose();
+        engine.Dispose();
+    }
+
+    private static JsonArray List(JsonNode node, string name) => node[name]!.AsArray();
+
+    [Theory]
+    [InlineData("Antoni Commerce", "AntoniCommerce")]
+    [InlineData("Çeliku & Ëndrra sh.p.k.", "CelikuEndrraShPK")]
+    [InlineData("建築", "Kompania")]
+    public void A_companys_link_is_its_name_in_plain_letters(string name, string slug) => Assert.Equal(slug, Accounts.Slug(name));
+
+    [Fact]
+    public async Task Companies_of_one_name_get_different_links_and_an_email_belongs_to_one_user()
+    {
+        var first = await Service.CompanyAsync("Dy Vëllezërit");
+        var second = await Service.CompanyAsync("Dy Vellezerit");
+        Assert.Equal("DyVellezerit", (await first.GetAsync("account/me"))["slug"]!.GetValue<string>());
+        Assert.Equal("DyVellezerit2", (await second.GetAsync("account/me"))["slug"]!.GetValue<string>());
+
+        var email = (await first.GetAsync("account/me"))["email"]!.GetValue<string>();
+        var visitor = Service.Visitor();
+        Assert.Equal(HttpStatusCode.Conflict, (await visitor.RefusedAsync(HttpMethod.Post, "account/register", new { company = "Tjetër", name = "X", email = email.ToUpperInvariant(), password = "fjalekalim-prove" })).Status);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await visitor.RefusedAsync(HttpMethod.Post, "account/sign-in", new { email, password = "gabim-gabim" })).Status);
+        await visitor.PostAsync("account/sign-in", new { email, password = "fjalekalim-prove" });
+        await visitor.PostAsync("account/sign-out", new { });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await visitor.RefusedAsync(HttpMethod.Get, "account/me")).Status);
+    }
+
+    [Fact]
+    public async Task One_company_reaches_nothing_of_another()
+    {
+        var owner = await Service.CompanyAsync("Pronarja");
+        var project = await owner.ProjectAsync();
+        var floor = await owner.FloorAsync(project, 1);
+        var seen = await owner.GetAsync($"projects/{project}");
+        var plan = List(seen, "floors")[0]!["planId"]!.GetValue<Guid>();
+        var home = List(seen, "apartments")[0]!["id"]!.GetValue<Guid>();
+        var item = (await owner.GetAsync("catalog"))[0]!;
+        var member = await Service.InviteAsync(owner, "Arkitekt");
+        var user = (await member.GetAsync("account/me"))["userId"]!.GetValue<Guid>();
+
+        var other = await Service.CompanyAsync("Tjetra");
+        var role = List(await other.GetAsync("team"), "roles")[1]!["id"]!.GetValue<Guid>();
+        (HttpMethod, string, object?)[] calls =
+        [
+            (HttpMethod.Get, $"projects/{project}", null),
+            (HttpMethod.Post, $"projects/{project}/stage", new { to = "review" }),
+            (HttpMethod.Delete, $"projects/{project}/floors/{floor}", null),
+            (HttpMethod.Put, $"projects/{project}/apartments/{home}/sale", new { status = "sold", price = 1 }),
+            (HttpMethod.Get, $"projects/{project}/requests", null),
+            (HttpMethod.Put, $"catalog/{item["id"]}", item),
+            (HttpMethod.Put, $"team/users/{user}", new { roleId = role, active = true }),
+            (HttpMethod.Post, $"team/users/{user}/invitation", new { }),
+            (HttpMethod.Get, $"plans/{plan}", null),
+            (HttpMethod.Get, $"plans/{plan}/project", null),
+            (HttpMethod.Get, $"plans/{plan}/model.glb", null),
+            (HttpMethod.Put, $"plans/{plan}/walls", new { walls = Array.Empty<object>() }),
+        ];
+        engine.Calls.Clear();
+        foreach (var (method, path, body) in calls)
+        {
+            Assert.Equal((path, HttpStatusCode.NotFound), (path, (await other.RefusedAsync(method, path, body)).Status));
+        }
+
+        Assert.Empty(engine.Calls);
+        Assert.Empty((await other.GetAsync("plans")).AsArray());
+        Assert.Single((await owner.GetAsync("plans")).AsArray());
+
+        // Nor can an own project take in another company's people or prices.
+        var mine = await other.ProjectAsync();
+        await other.RefusedAsync(HttpMethod.Put, $"projects/{mine}/members/{user}", new { task = "" });
+        await other.RefusedAsync(HttpMethod.Post, $"projects/{mine}/extras", new { itemId = item["id"]!.GetValue<Guid>(), quantity = 1 });
+        // And someone not signed in sees none of it.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Service.Visitor().RefusedAsync(HttpMethod.Get, $"plans/{plan}")).Status);
+    }
+
+    [Fact]
+    public async Task Each_role_does_its_own_part_and_only_on_its_projects()
+    {
+        var owner = await Service.CompanyAsync("Rolet");
+        var project = await owner.ProjectAsync();
+        var architect = await Service.InviteAsync(owner, "Arkitekt");
+        Assert.Equal(HttpStatusCode.NotFound, (await architect.RefusedAsync(HttpMethod.Get, $"projects/{project}")).Status);
+
+        var id = (await architect.GetAsync("account/me"))["userId"]!.GetValue<Guid>();
+        await owner.PutAsync($"projects/{project}/members/{id}", new { task = "Kontrollo planin" });
+        Assert.Equal("Kontrollo planin", (await architect.GetAsync("projects"))[0]!["task"]!.GetValue<string>());
+        await architect.FloorAsync(project, 1);
+        await architect.NameAllAsync(project);
+        await architect.MoveAsync(project, "review");
+        Assert.Null((await architect.GetAsync($"projects/{project}"))["cost"]);
+
+        foreach (var (method, path, body) in new (HttpMethod, string, object)[]
+        {
+            (HttpMethod.Post, $"projects/{project}/stage", new { to = "costing" }),
+            (HttpMethod.Post, "projects", new { name = "X" }),
+            (HttpMethod.Post, "catalog", new { category = "a", name = "b", unit = "c", basis = "manual", waste = 0, active = true }),
+            (HttpMethod.Post, "team/roles", new { name = "Shef", permissions = new[] { "users.manage" } }),
+            (HttpMethod.Post, $"projects/{project}/prices", new { perSquareMeter = 1000, floorPremiumPercent = 0 }),
+        })
+        {
+            Assert.Equal((path, HttpStatusCode.Forbidden), (path, (await architect.RefusedAsync(method, path, body)).Status));
+        }
+
+        // The owner takes the access back, and the open session ends with it.
+        var role = List(await owner.GetAsync("team"), "users").First(u => u!["id"]!.GetValue<Guid>() == id)!["roleId"]!.GetValue<Guid>();
+        await owner.PutAsync($"team/users/{id}", new { roleId = role, active = false });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await architect.RefusedAsync(HttpMethod.Get, "account/me")).Status);
+    }
+
+    [Fact]
+    public async Task A_project_goes_from_plan_to_sale_and_a_client_gets_a_price_for_a_change()
+    {
+        var owner = await Service.CompanyAsync("Antoni Commerce");
+        var project = await owner.ProjectAsync("Rezidenca Dielli");
+        var at = $"projects/{project}";
+        Assert.Contains("kat", (await owner.RefusedAsync(HttpMethod.Post, $"{at}/stage", new { to = "review" })).Why, StringComparison.Ordinal);
+        var floor = await owner.FloorAsync(project, 1);
+        Assert.Contains("\"BOJ\":\"water_heater\"", engine.Uploads[^1], StringComparison.Ordinal);
+        await owner.PostAsync($"{at}/floors/{floor}/copies", new { name = "Kati 2", level = 2 });
+
+        var read = await owner.GetAsync(at);
+        Assert.Equal(["1A", "1B", "1C", "2A", "2B", "2C"], List(read, "apartments").Select(a => a!["code"]!.GetValue<string>()));
+        Assert.InRange(List(read, "apartments")[0]!["area"]!.GetValue<double>(), 77, 78);
+        Assert.Equal(6, List(read, "components").Count(c => c!["name"]!.GetValue<string>() == "Bojler"));
+        // Walls are listed with the apartment they stand in, though the building's own run past several.
+        Assert.Contains(List(read, "components"), c => c!["kind"]!.GetValue<string>() == "wall" && c["apartmentId"] is not null);
+
+        await owner.NameAllAsync(project);
+        await owner.MoveAsync(project, "review");
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.RefusedAsync(HttpMethod.Put, $"plans/{List(read, "floors")[0]!["planId"]}/walls", new { walls = Array.Empty<object>() })).Status);
+        await owner.MoveAsync(project, "plan");
+        Assert.Equal("Kontrollo derën.", List(await owner.GetAsync(at), "events")[0]!["note"]!.GetValue<string>());
+        await owner.MoveAsync(project, "review");
+        await owner.MoveAsync(project, "costing");
+
+        // Nothing is assumed: without prices and the engineer's norms the cost is not approved.
+        Assert.Contains("Beton", (await owner.RefusedAsync(HttpMethod.Post, $"{at}/stage", new { to = "pricing" })).Why, StringComparison.Ordinal);
+        await owner.PriceAllAsync();
+        var cost = (await owner.GetAsync(at))["cost"]!;
+        Assert.Empty(List(cost, "missing"));
+        var boilers = List(cost, "lines").First(l => l!["name"]!.GetValue<string>() == "Bojler")!;
+        Assert.Equal((6m, 60m), (boilers["quantity"]!.GetValue<decimal>(), boilers["total"]!.GetValue<decimal>()));
+        var total = cost["total"]!.GetValue<decimal>();
+        // Each apartment's share is in whole euros.
+        Assert.Equal((double)total, List(cost, "apartments").Sum(a => a!["cost"]!.GetValue<double>()), 3.0);
+        await owner.MoveAsync(project, "pricing");
+
+        // What was approved stays, whatever happens to the prices afterwards.
+        var item = (await owner.GetAsync("catalog"))[0]!.DeepClone();
+        item["price"] = 9999;
+        await owner.PutAsync($"catalog/{item["id"]}", item);
+        Assert.Equal(total, (await owner.GetAsync(at))["cost"]!["total"]!.GetValue<decimal>());
+
+        var visitor = Service.Visitor();
+        Assert.Empty(List(await visitor.GetAsync("public/companies/antonicommerce"), "projects"));
+        await owner.PostAsync($"{at}/prices", new { perSquareMeter = 1000, floorPremiumPercent = 10 });
+        var homes = List(await owner.GetAsync(at), "apartments");
+        Guid free = homes[1]!["id"]!.GetValue<Guid>(), sold = homes[0]!["id"]!.GetValue<Guid>(), hidden = homes[2]!["id"]!.GetValue<Guid>();
+        Assert.True(homes[4]!["price"]!.GetValue<decimal>() > homes[1]!["price"]!.GetValue<decimal>());
+        await owner.PutAsync($"{at}/apartments/{sold}/sale", new { status = "sold", price = 70000 });
+        await owner.PutAsync($"{at}/apartments/{hidden}/sale", new { status = "hidden", price = 1 });
+        await owner.MoveAsync(project, "published");
+
+        var shop = "public/companies/AntoniCommerce";
+        var building = await visitor.GetAsync($"{shop}/projects/{project}");
+        Assert.Equal(5, List(building, "apartments").Count);
+        var shown = List(building, "apartments").First(a => a!["id"]!.GetValue<Guid>() == sold)!;
+        Assert.Equal("sold", shown["status"]!.GetValue<string>());
+        Assert.Null(shown["price"]);
+        Assert.DoesNotContain("cost", building.ToJsonString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(HttpStatusCode.NotFound, (await visitor.RefusedAsync(HttpMethod.Get, $"{shop}/apartments/{sold}")).Status);
+        Assert.Equal(HttpStatusCode.NotFound, (await visitor.RefusedAsync(HttpMethod.Get, $"{shop}/apartments/{hidden}")).Status);
+
+        // The apartment ends where its rooms end, and only walls inside it may be changed.
+        var home = await visitor.GetAsync($"{shop}/apartments/{free}");
+        var walls = home["model"]!["floors"]![0]!["walls"]!.AsArray();
+        var rooms = home["model"]!["floors"]![0]!["rooms"]!.AsArray();
+        double Lowest(string end) => walls.Min(w => w![end]!["x"]!.GetValue<double>());
+        Assert.True(Math.Min(Lowest("start"), Lowest("end")) > rooms.SelectMany(r => r!["outline"]!.AsArray()).Min(p => p!["x"]!.GetValue<double>()) - 0.4);
+        var inner = List(home, "inner").Select(i => i!.GetValue<int>()).ToHashSet();
+        Assert.InRange(inner.Count, 1, walls.Count - 1);
+
+        await visitor.RefusedAsync(HttpMethod.Post, $"{shop}/apartments/{free}/requests", new { name = "Drita", contact = "044", message = "Sa?", layout = new { walls = "x" } });
+        var kept = walls.Where(w => w!["id"]!.GetValue<int>() != inner.First()).Select(w => new { id = w!["id"]!.GetValue<int>(), start = w["start"], end = w["end"], thickness = w["thickness"], openings = Array.Empty<object>() });
+        var token = (await visitor.PostAsync($"{shop}/apartments/{free}/requests", new { name = "Drita", contact = "044", message = "Sa kushton pa këtë mur?", layout = new { walls = kept } }))!["token"]!.GetValue<string>();
+        Assert.Equal(HttpStatusCode.Conflict, (await visitor.RefusedAsync(HttpMethod.Post, $"public/requests/{token}", new { decision = "accepted" })).Status);
+
+        var request = (await owner.GetAsync($"{at}/requests"))[0]!;
+        Assert.Equal(walls.Count - 1, request["layout"]!["walls"]!.AsArray().Count);
+        Assert.Equal(walls.Count, request["before"]!["floors"]![0]!["walls"]!.AsArray().Count);
+        await owner.PostAsync($"{at}/requests/{request["id"]}/answer", new { message = "Me suvatim.", price = 850 });
+        Assert.Equal(850, (await visitor.GetAsync($"public/requests/{token}"))["request"]!["price"]!.GetValue<decimal>());
+        await visitor.PostAsync($"public/requests/{token}", new { decision = "accepted" });
+        Assert.Equal("accepted", (await owner.GetAsync($"{at}/requests"))[0]!["status"]!.GetValue<string>());
+        await Service.Visitor().RefusedAsync(HttpMethod.Get, "public/requests/nuk-ekziston-ky-link");
+    }
+
+    [Fact]
+    public async Task A_project_can_be_shown_without_cost_or_prices()
+    {
+        var owner = await Service.CompanyAsync("Vetëm Shikim");
+        var project = await owner.ProjectAsync();
+        await owner.FloorAsync(project, 0);
+        await owner.NameAllAsync(project);
+        await owner.MoveAsync(project, "review");
+        await owner.MoveAsync(project, "costing");
+        await owner.MoveAsync(project, "pricing", withoutCost: true);
+        await owner.PostAsync($"projects/{project}/prices", new { perSquareMeter = 900, floorPremiumPercent = 0 });
+        await owner.PutAsync($"projects/{project}", new { name = "Pamje", listing = "preview" });
+        await owner.MoveAsync(project, "published");
+
+        var building = await Service.Visitor().GetAsync($"public/companies/VetemShikim/projects/{project}");
+        Assert.Equal("preview", building["project"]!["listing"]!.GetValue<string>());
+        Assert.All(List(building, "apartments"), a => Assert.Null(a!["price"]));
+    }
+
+    [Fact]
+    public async Task Apartments_and_names_stay_in_place_when_the_plans_rooms_are_numbered_again()
+    {
+        var owner = await Service.CompanyAsync("Rinumërimi");
+        var project = await owner.ProjectAsync();
+        await owner.FloorAsync(project, 1);
+        var before = List(await owner.GetAsync($"projects/{project}"), "apartments").Select(a => (Code: a!["code"]!.GetValue<string>(), Area: a["area"]!.GetValue<double>())).ToList();
+
+        // The architect saved a wall in the editor: the Platform numbers every room again.
+        var plan = engine.Plans.Values.Single();
+        foreach (var room in plan["model"]!["floors"]![0]!["rooms"]!.AsArray())
+        {
+            room!["id"] = 100 - room["id"]!.GetValue<int>();
+        }
+
+        plan["updatedAt"] = "2027-01-01T00:00:00Z";
+        var after = List(await owner.GetAsync($"projects/{project}"), "apartments");
+        Assert.Equal(before, after.Select(a => (a!["code"]!.GetValue<string>(), a["area"]!.GetValue<double>())));
+        Assert.All(after, a => Assert.All(List(a!, "roomIds"), r => Assert.True(r!.GetValue<int>() > 50)));
+    }
+}
