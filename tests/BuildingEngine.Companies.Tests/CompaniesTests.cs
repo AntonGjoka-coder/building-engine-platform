@@ -322,6 +322,7 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
         var ask = $"public/companies/Paketat/apartments/{id}/requests";
         await visitor.RefusedAsync(HttpMethod.Post, ask, new { name = "Arta", contact = "044", message = "A bëhet kështu?", layout = Layout(new string('x', 40)) });
         var token = (await visitor.PostAsync(ask, new { name = "Arta", contact = "044", message = "A bëhet kështu?", layout = Layout("dark"), packageId = plus["id"]!.GetValue<Guid>() }))!["token"]!.GetValue<string>();
+        Assert.Equal(1, (await owner.GetAsync("requests/waiting")).GetValue<int>());
         var request = (await owner.GetAsync("requests"))[0]!;
         Assert.Equal(("Plus", 120m), (request["package"]!["name"]!.GetValue<string>(), request["package"]!["price"]!.GetValue<decimal>()));
 

@@ -31,7 +31,7 @@ public static class Files
         yield return ($"Rezervë, {N(rates.Contingency)} %", c.Contingency);
         yield return ("Pa TVSH", c.Net);
         yield return ($"TVSH, {N(rates.Vat)} %", c.Vat);
-        yield return ("Gjithsej me TVSH", c.Gross);
+        yield return (c.Vat > 0 ? "Gjithsej me TVSH" : "Gjithsej", c.Gross);
     }
 
     public static byte[] CostPdf(string company, Project project, Cost cost)
@@ -88,9 +88,8 @@ public static class Files
         pdf.Table("Dhomat", [new("Dhoma", 0, 180), new("Sipërfaqja", 290, 100, true)], part.Rooms.Select(r => (IReadOnlyList<string>)[r.Name ?? Costs.RoomName(r), N((decimal)r.Area, "0.0") + " m²"]),
             ["Gjithsej", N((decimal)part.Rooms.Sum(r => r.Area), "0.0") + " m²"]);
         pdf.Paragraph(price is { } p ? $"Çmimi: {N(p, "#,##0")} €" : "Çmimi me kërkesë", 290);
-        pdf.Paragraph("Shihni banesën në 3D dhe kërkoni ndryshime te faqja e kompanisë:", 290);
-        pdf.Paragraph(link, 290);
+        pdf.Paragraph("Shihni banesën në 3D dhe kërkoni ndryshime te faqja e kompanisë, me linkun në fund të fletës.", 290);
         pdf.Plan(part);
-        return pdf.Build($"{project} · {apartment.Code}");
+        return pdf.Build($"{link} · {project} · {apartment.Code}");
     }
 }

@@ -197,6 +197,12 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Buil
 
     // ---- The same, from the company's side ----
 
+    /// <summary>How many requests wait for the caller's answer.</summary>
+    public async Task<long> WaitingAsync(Caller caller, CancellationToken ct) => !caller.Has(Can.AnswerRequests) ? 0 : (await db.ListAsync("""
+        SELECT count(*) FROM requests q JOIN apartments a ON a.id = q.apartment_id JOIN floors f ON f.id = a.floor_id JOIN projects p ON p.id = f.project_id
+        WHERE p.company_id = $1 AND q.status = 'new' AND ($3 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id = p.id AND m.user_id = $2))
+        """, r => r.GetInt64(0), ct, caller.CompanyId, caller.UserId, caller.Has(Can.AllProjects))).Single();
+
     /// <summary>What clients asked about one project, or about all of those the caller sees.</summary>
     public async Task<object> RequestsAsync(Caller caller, Guid? projectId, CancellationToken ct)
     {

@@ -129,6 +129,7 @@ team.MapGet("/packages", (HttpContext c, Packages packages, CancellationToken ct
 team.MapPost("/packages", (PackageRequest r, HttpContext c, Packages packages, CancellationToken ct) => Done(packages.SaveAsync(Me(c), null, r, ct)));
 team.MapPut("/packages/{id:guid}", (Guid id, PackageRequest r, HttpContext c, Packages packages, CancellationToken ct) => Done(packages.SaveAsync(Me(c), id, r, ct)));
 team.MapDelete("/packages/{id:guid}", (Guid id, HttpContext c, Packages packages, CancellationToken ct) => Done(packages.RemoveAsync(Me(c), id, ct)));
+team.MapGet("/requests/waiting", (HttpContext c, Storefront store, CancellationToken ct) => store.WaitingAsync(Me(c), ct));
 team.MapGet("/requests", (HttpContext c, Storefront store, CancellationToken ct) => store.RequestsAsync(Me(c), null, ct));
 
 team.MapGet("/projects", (HttpContext c, Projects projects, CancellationToken ct) => projects.ListAsync(Me(c), ct));

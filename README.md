@@ -21,6 +21,13 @@ their project, then passes them on to the Platform, which has no sign-in of its 
   and structural norms are never assumed: what is missing is listed, and the cost cannot be approved without it.
 - The catalog's symbols (`BOJ`) are sent with each plan, so the reading knows what they stand for. Naming an unknown drawing
   is remembered for the company's later plans.
+- Materials are bought in whole packs (`pack`) from a `supplier`; work is not on the shopping list. On top of them come a
+  project's overhead, reserve and VAT (18 % until changed; catalog prices are without it). Cost and shopping list come as
+  PDF and Excel.
+- A buyer's package puts better items in place of standard ones; its price is the difference plus the company's markup.
+- `GET /public/apartments` lists the published apartments of all companies. A buyer's name is never in what clients get.
+- A client's request holds the changed layout; the team answers each change `yes`, `ask` or `no` with a price, and the
+  client can accept once none is left at `ask`.
 - Sold apartments show on the building, not inside. A client may change only walls that are wholly inside the apartment.
 - No e-mail is sent: invitations and a client's request are opened with a link the page shows once.
 

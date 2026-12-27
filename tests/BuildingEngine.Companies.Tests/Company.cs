@@ -173,7 +173,7 @@ public sealed class User(HttpClient http)
         using var response = await CallAsync(method, path, body);
         var text = await response.Content.ReadAsStringAsync();
         Assert.True(response.IsSuccessStatusCode, $"{method} {path}: {(int)response.StatusCode} {text}");
-        return text.StartsWith('{') || text.StartsWith('[') ? JsonNode.Parse(text) : null;
+        return text.Length > 0 ? JsonNode.Parse(text) : null;
     }
 
     private async Task<HttpResponseMessage> CallAsync(HttpMethod method, string path, object? body)
