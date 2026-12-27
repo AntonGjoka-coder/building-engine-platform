@@ -127,7 +127,9 @@ plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] st
         return Results.Problem($"The document has {document.PageCount} page(s); page {pageNumber} does not exist.", statusCode: StatusCodes.Status400BadRequest);
     }
 
-    var job = await jobs.EnqueueAsync(document.Id, document.FileName, pageNumber, given?.Denominator, given?.MetersPerPoint, ct);
+    // The name it was uploaded with now: Documents keeps one copy of a file, under the name it first came with.
+    var fileName = Path.GetFileName(file.FileName) is { Length: > 0 } name ? name : document.FileName;
+    var job = await jobs.EnqueueAsync(document.Id, fileName, pageNumber, given?.Denominator, given?.MetersPerPoint, ct);
     return Results.Accepted($"/api/v1/plans/{job.Id}", PlanResponse.From(job));
 }).DisableAntiforgery();
 

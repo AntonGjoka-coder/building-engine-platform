@@ -69,7 +69,7 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
             if (path == "/api/v1/documents")
             {
                 return Json(Upload, Upload == HttpStatusCode.Created
-                    ? new { id = DocumentId, fileName = "flat.pdf", sha256 = "ab", pageCount = PageCount, duplicate = false }
+                    ? new { id = DocumentId, fileName = "first-name.pdf", sha256 = "ab", pageCount = PageCount, duplicate = false }
                     : new { title = "Document rejected", detail = "The file is not a PDF." });
             }
 
@@ -253,6 +253,8 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         var queued = await Post(client, "1:100", HttpStatusCode.Accepted);
         Assert.Equal("queued", queued["status"]!.GetValue<string>());
         Assert.Equal("1:100", queued["scale"]!.GetValue<string>());
+        // The name it was sent with, not the one Documents first stored the file under.
+        Assert.Equal("flat.pdf", queued["fileName"]!.GetValue<string>());
 
         Assert.True(await platform.Services.GetRequiredService<PlanJobWorker>().RunOneAsync(CancellationToken.None));
 
