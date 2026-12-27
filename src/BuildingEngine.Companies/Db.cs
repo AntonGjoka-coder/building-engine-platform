@@ -145,6 +145,21 @@ public sealed class Db(NpgsqlDataSource source, IConfiguration configuration)
             text       text NOT NULL,
             at         timestamptz NOT NULL DEFAULT now()
         );
+        CREATE TABLE IF NOT EXISTS packages (
+            id          uuid PRIMARY KEY,
+            company_id  uuid NOT NULL REFERENCES companies ON DELETE CASCADE,
+            name        text NOT NULL,
+            description text NOT NULL DEFAULT '',
+            markup      numeric(6, 2) NOT NULL DEFAULT 0,
+            swaps       jsonb NOT NULL DEFAULT '[]',
+            position    integer NOT NULL DEFAULT 0
+        );
+        -- Columns that came after the first version, for the databases made with it.
+        ALTER TABLE catalog ADD COLUMN IF NOT EXISTS supplier text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS pack numeric(14, 4) CHECK (pack > 0), ADD COLUMN IF NOT EXISTS work boolean NOT NULL DEFAULT false;
+        ALTER TABLE projects ADD COLUMN IF NOT EXISTS overhead numeric(5, 2) NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS contingency numeric(5, 2) NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS vat numeric(5, 2) NOT NULL DEFAULT 18, ADD COLUMN IF NOT EXISTS lat double precision, ADD COLUMN IF NOT EXISTS lng double precision;
+        ALTER TABLE apartments ADD COLUMN IF NOT EXISTS buyer text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS reserved_until date;
+        ALTER TABLE requests ADD COLUMN IF NOT EXISTS package jsonb, ADD COLUMN IF NOT EXISTS answers jsonb, ADD COLUMN IF NOT EXISTS days integer;
         """;
 
     /// <summary>Makes the tables, and first the database when the server does not have it: an engine set up before this service existed has only the Platform's.</summary>

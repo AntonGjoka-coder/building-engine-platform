@@ -28,4 +28,19 @@ public sealed class GeometryTests
         var wall = new Wall(7, new(0, 0), new(5, 0), 0.2, 2.8, [], []);
         Assert.Equal(wall with { }, Assert.Single(Geometry.Split(wall, [Room(1, 0, 5)], (_, _) => "")).Part with { Openings = wall.Openings });
     }
+
+    [Fact]
+    public void Inside_a_home_each_wall_stands_between_two_rooms()
+    {
+        // A home of rooms 1 and 2 above room 3, with a short wall between 1 and 2 meeting the long one; a neighbour, 4, at its end.
+        Room[] rooms = [Room(1, 0, 3, 0.1), Room(2, 3.2, 6, 0.1), Room(3, 0, 6, -3, -0.1), Room(4, 6.2, 9, 0.1), Room(5, 6.2, 9, -3, -0.1)];
+        var long_ = new Wall(1, new(0, 0), new(9, 0), 0.2, 2.8, [new(8, "door", 1, 0.9, 0, 2.1, "")], []);
+        var part = new Snapshot(2.8, rooms, [long_], []).Part([1, 2, 3]);
+
+        Assert.Equal([100, 101], part.Walls.Select(w => w.Id));
+        Assert.InRange(part.Walls[0].End.X, 3.0, 3.2);
+        Assert.Equal(part.Walls[0].End, part.Walls[1].Start);
+        Assert.InRange(part.Walls[1].End.X, 6, 6.2);
+        Assert.Equal(8, Assert.Single(part.Walls.SelectMany(w => w.Openings)).Id);
+    }
 }

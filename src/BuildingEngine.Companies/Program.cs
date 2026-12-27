@@ -13,6 +13,7 @@ builder.Services.AddSingleton<Db>();
 builder.Services.AddScoped<Accounts>();
 builder.Services.AddScoped<Catalog>();
 builder.Services.AddScoped<Projects>();
+builder.Services.AddScoped<Packages>();
 builder.Services.AddScoped<Storefront>();
 builder.Services.AddHttpClient<PlatformClient>(c =>
 {
@@ -62,7 +63,7 @@ app.Use(async (context, next) =>
 app.UseRateLimiter();
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "companies" }));
 
-const string CallerKey = "caller";
+const string CallerKey = "caller", Pdf = "application/pdf", Excel = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 var api = app.MapGroup("/api/v1");
 
 // ---- For anyone ----
@@ -83,10 +84,13 @@ account.MapPost("/sign-out", async (Accounts accounts, HttpContext context, Canc
 });
 
 var open = api.MapGroup("/public");
+open.MapGet("/apartments", (Storefront store, CancellationToken ct) => store.SearchAsync(ct));
 open.MapGet("/companies/{slug}", (string slug, Storefront store, CancellationToken ct) => store.CompanyAsync(slug, ct));
 open.MapGet("/companies/{slug}/projects/{id:guid}", (string slug, Guid id, Storefront store, CancellationToken ct) => store.ProjectAsync(slug, id, ct));
 open.MapGet("/companies/{slug}/apartments/{id:guid}", (string slug, Guid id, Storefront store, CancellationToken ct) => store.ApartmentAsync(slug, id, ct));
 open.MapGet("/companies/{slug}/apartments/{id:guid}/model.glb", async (string slug, Guid id, Storefront store, CancellationToken ct) => Results.File(await store.GlbAsync(slug, id, ct), "model/gltf-binary"));
+open.MapGet("/companies/{slug}/apartments/{id:guid}/sheet.pdf", async (string slug, Guid id, string? page, HttpContext c, Storefront store, CancellationToken ct) =>
+    Results.File(await store.SheetAsync(slug, id, $"{c.Request.Scheme}://{c.Request.Host}{(page is { Length: < 200 } && page.StartsWith('/') ? page : "")}", ct), Pdf, "banesa.pdf"));
 open.MapPost("/companies/{slug}/apartments/{id:guid}/requests", async (string slug, Guid id, ClientRequest request, Storefront store, CancellationToken ct) =>
     Results.Ok(new { token = await store.AskAsync(slug, id, request, ct) })).RequireRateLimiting(Ask);
 open.MapGet("/requests/{token}", (string token, Storefront store, CancellationToken ct) => store.FollowAsync(token, ct));
@@ -121,6 +125,12 @@ team.MapGet("/catalog", (HttpContext c, Catalog catalog, CancellationToken ct) =
 team.MapPost("/catalog", (ItemRequest r, HttpContext c, Catalog catalog, CancellationToken ct) => catalog.SaveAsync(Me(c), null, r, ct));
 team.MapPut("/catalog/{id:guid}", (Guid id, ItemRequest r, HttpContext c, Catalog catalog, CancellationToken ct) => catalog.SaveAsync(Me(c), id, r, ct));
 
+team.MapGet("/packages", (HttpContext c, Packages packages, CancellationToken ct) => packages.ListAsync(Me(c).CompanyId, ct));
+team.MapPost("/packages", (PackageRequest r, HttpContext c, Packages packages, CancellationToken ct) => Done(packages.SaveAsync(Me(c), null, r, ct)));
+team.MapPut("/packages/{id:guid}", (Guid id, PackageRequest r, HttpContext c, Packages packages, CancellationToken ct) => Done(packages.SaveAsync(Me(c), id, r, ct)));
+team.MapDelete("/packages/{id:guid}", (Guid id, HttpContext c, Packages packages, CancellationToken ct) => Done(packages.RemoveAsync(Me(c), id, ct)));
+team.MapGet("/requests", (HttpContext c, Storefront store, CancellationToken ct) => store.RequestsAsync(Me(c), null, ct));
+
 team.MapGet("/projects", (HttpContext c, Projects projects, CancellationToken ct) => projects.ListAsync(Me(c), ct));
 team.MapPost("/projects", async (ProjectRequest r, HttpContext c, Projects projects, CancellationToken ct) => new { id = await projects.CreateAsync(Me(c), r, ct) });
 var one = team.MapGroup("/projects/{id:guid}");
@@ -142,6 +152,15 @@ one.MapPut("/apartments/{apartmentId:guid}/sale", (Guid id, Guid apartmentId, Sa
 one.MapPost("/prices", (Guid id, PriceByAreaRequest r, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.PriceByAreaAsync(Me(c), id, r, ct)));
 one.MapPost("/extras", (Guid id, ExtraRequest r, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.AddExtraAsync(Me(c), id, r, ct)));
 one.MapDelete("/extras/{extraId:guid}", (Guid id, Guid extraId, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.RemoveExtraAsync(Me(c), id, extraId, ct)));
+one.MapPut("/place", (Guid id, PlaceRequest r, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.PlaceAsync(Me(c), id, r, ct)));
+one.MapPut("/rates", (Guid id, Rates r, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.SetRatesAsync(Me(c), id, r, ct)));
+one.MapGet("/packages", (Guid id, HttpContext c, Packages packages, CancellationToken ct) => packages.PricesAsync(Me(c), id, ct));
+one.MapGet("/cost.pdf", async (Guid id, HttpContext c, Projects projects, CancellationToken ct) =>
+    await projects.CostOfAsync(Me(c), id, ct) is var (project, cost) ? Results.File(Files.CostPdf(Me(c).CompanyName, project, cost), Pdf, "kostoja.pdf") : null);
+one.MapGet("/cost.xlsx", async (Guid id, HttpContext c, Projects projects, CancellationToken ct) =>
+    await projects.CostOfAsync(Me(c), id, ct) is var (project, cost) ? Results.File(Files.CostExcel(project, cost), Excel, "kostoja.xlsx") : null);
+one.MapGet("/shopping.xlsx", async (Guid id, string? supplier, HttpContext c, Projects projects, CancellationToken ct) =>
+    Results.File(Files.ShoppingExcel((await projects.CostOfAsync(Me(c), id, ct)).Cost, supplier), Excel, "blerja.xlsx"));
 one.MapGet("/requests", (Guid id, HttpContext c, Storefront store, CancellationToken ct) => store.RequestsAsync(Me(c), id, ct));
 one.MapPost("/requests/{requestId:guid}/answer", (Guid id, Guid requestId, TeamReply r, HttpContext c, Storefront store, CancellationToken ct) => Done(store.AnswerAsync(Me(c), id, requestId, r, ct)));
 

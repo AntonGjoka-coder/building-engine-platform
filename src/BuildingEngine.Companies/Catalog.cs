@@ -6,10 +6,11 @@ namespace BuildingEngine.Companies;
 /// Something the company buys or pays for. <paramref name="Basis"/> says what of the building it is counted from and
 /// <paramref name="Match"/> which of those; <paramref name="Norm"/> is how much of its unit goes on one of them (28 kg
 /// of rebar on a m²), null until someone gives it. <paramref name="Symbol"/> is the code the plans draw it with.
+/// It is bought in whole packs of <paramref name="Pack"/> units; <paramref name="Work"/> is done, not bought.
 /// </summary>
-public sealed record Item(Guid Id, string Category, string Name, string Symbol, string Unit, decimal? Price, decimal Waste, string Basis, string Match, decimal? Norm, bool Active);
+public sealed record Item(Guid Id, string Category, string Name, string Symbol, string Unit, decimal? Price, decimal Waste, string Basis, string Match, decimal? Norm, bool Active, string Supplier, decimal? Pack, bool Work);
 
-public sealed record ItemRequest(string? Category, string? Name, string? Symbol, string? Unit, decimal? Price, decimal Waste, string? Basis, string? Match, decimal? Norm, bool Active);
+public sealed record ItemRequest(string? Category, string? Name, string? Symbol, string? Unit, decimal? Price, decimal Waste, string? Basis, string? Match, decimal? Norm, bool Active, string? Supplier = null, decimal? Pack = null, bool Work = false);
 
 /// <summary>What an item's quantity is counted from.</summary>
 public static class Basis
@@ -37,7 +38,7 @@ public static class Basis
 /// <summary>The company's price list. Its symbols teach the reading which drawing is which item.</summary>
 public sealed class Catalog(Db db)
 {
-    private const string Columns = "id, category, name, symbol, unit, price, waste, basis, match, norm, active";
+    private const string Columns = "id, category, name, symbol, unit, price, waste, basis, match, norm, active, supplier, pack, work";
 
     public Task<List<Item>> ItemsAsync(Guid companyId, CancellationToken ct) =>
         db.ListAsync($"SELECT {Columns} FROM catalog WHERE company_id = $1 ORDER BY position, name", Read, ct, companyId);
@@ -51,14 +52,20 @@ public sealed class Catalog(Db db)
             throw RefusedException.Invalid("Humbja është 0 deri 100 %, norma më e madhe se 0.");
         }
 
+        if (request.Pack is <= 0 or > 1_000_000)
+        {
+            throw RefusedException.Invalid("Paketimi është më i madh se 0, ose i zbrazët kur blihet me masë.");
+        }
+
         var item = new Item(id ?? Guid.NewGuid(), Check.Text(request.Category, "kategoria", 60), Check.Text(request.Name, "emri i elementit"), Check.Optional(request.Symbol, "simboli", 20),
-            Check.Text(request.Unit, "njësia", 12), Check.Price(request.Price), request.Waste, basis, Check.Optional(request.Match, "përputhja", 80), request.Norm, request.Active);
-        object?[] values = [item.Id, caller.CompanyId, item.Category, item.Name, item.Symbol, item.Unit, item.Price, item.Waste, item.Basis, item.Match, item.Norm, item.Active];
+            Check.Text(request.Unit, "njësia", 12), Check.Price(request.Price), request.Waste, basis, Check.Optional(request.Match, "përputhja", 80), request.Norm, request.Active,
+            Check.Optional(request.Supplier, "furnitori", 100), request.Work ? null : request.Pack, request.Work);
+        object?[] values = [item.Id, caller.CompanyId, item.Category, item.Name, item.Symbol, item.Unit, item.Price, item.Waste, item.Basis, item.Match, item.Norm, item.Active, item.Supplier, item.Pack, item.Work];
         try
         {
             var changed = await db.ExecuteAsync(id is null
-                ? "INSERT INTO catalog (id, company_id, category, name, symbol, unit, price, waste, basis, match, norm, active) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
-                : "UPDATE catalog SET category = $3, name = $4, symbol = $5, unit = $6, price = $7, waste = $8, basis = $9, match = $10, norm = $11, active = $12 WHERE id = $1 AND company_id = $2", ct, values);
+                ? "INSERT INTO catalog (id, company_id, category, name, symbol, unit, price, waste, basis, match, norm, active, supplier, pack, work) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
+                : "UPDATE catalog SET category = $3, name = $4, symbol = $5, unit = $6, price = $7, waste = $8, basis = $9, match = $10, norm = $11, active = $12, supplier = $13, pack = $14, work = $15 WHERE id = $1 AND company_id = $2", ct, values);
             return changed == 0 ? throw RefusedException.Missing("Elementi") : item;
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
@@ -94,7 +101,7 @@ public sealed class Catalog(Db db)
     }
 
     private static Item Read(NpgsqlDataReader r) =>
-        new(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.Number(5), r.GetDecimal(6), r.GetString(7), r.GetString(8), r.Number(9), r.GetBoolean(10));
+        new(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.Number(5), r.GetDecimal(6), r.GetString(7), r.GetString(8), r.Number(9), r.GetBoolean(10), r.GetString(11), r.Number(12), r.GetBoolean(13));
 
     /// <summary>
     /// The list a company starts with: names, symbols and what each is counted from. No prices, and no norms for
@@ -143,7 +150,7 @@ public sealed class Catalog(Db db)
             ("Të tjera", "Ashensor", "", "copë", Basis.Manual, "", 1, true),
             ("Të tjera", "Gërmim dhe themele", "", "m³", Basis.Manual, "", 1, true),
         ];
-        return items.Select((i, n) => ("INSERT INTO catalog (id, company_id, category, name, symbol, unit, basis, match, norm, active, position) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-            new object?[] { Guid.NewGuid(), companyId, i.Category, i.Name, i.Symbol, i.Unit, i.Basis, i.Match, i.Norm, i.Active, n }));
+        return items.Select((i, n) => ("INSERT INTO catalog (id, company_id, category, name, symbol, unit, basis, match, norm, active, position, work) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+            new object?[] { Guid.NewGuid(), companyId, i.Category, i.Name, i.Symbol, i.Unit, i.Basis, i.Match, i.Norm, i.Active, n, i.Name.StartsWith("Punë", StringComparison.Ordinal) || i.Name.StartsWith("Kallëpe", StringComparison.Ordinal) || i.Name.StartsWith("Gërmim", StringComparison.Ordinal) }));
     }
 }

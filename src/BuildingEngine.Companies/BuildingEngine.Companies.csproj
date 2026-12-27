@@ -1,7 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <ItemGroup>
+    <PackageReference Include="DocumentFormat.OpenXml" Version="3.4.1" />
     <PackageReference Include="Npgsql" Version="10.0.3" />
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Export/Fonts/*.ttf" LogicalName="Companies.Fonts.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

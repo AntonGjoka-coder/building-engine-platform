@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace BuildingEngine.Companies;
 
-public sealed record Apartment(Guid Id, Guid FloorId, string Code, int[] RoomIds, string Status, decimal? Price, string Note);
+public sealed record Apartment(Guid Id, Guid FloorId, string Code, int[] RoomIds, string Status, decimal? Price, string Note, string Buyer = "", DateOnly? ReservedUntil = null);
 
 public sealed record Floor(Guid Id, string Name, int Level, Guid PlanId, string PlanStatus, string? PlanError, Snapshot? Snapshot, IReadOnlyDictionary<string, Guid> FixtureItems);
 
@@ -16,15 +16,34 @@ public sealed record Component(
 
 public sealed record Extra(Guid Id, Guid ItemId, decimal Quantity, string Note);
 
-public sealed record CostLine(Guid ItemId, string Category, string Name, string Unit, decimal Measured, decimal? Norm, decimal Waste, decimal? Quantity, decimal? Price, decimal? Total, string Counted);
+/// <summary><paramref name="Needed"/> is the quantity with its waste; <paramref name="Quantity"/> is what is paid for, in whole packs when it comes in packs.</summary>
+public sealed record CostLine(Guid ItemId, string Category, string Name, string Unit, decimal Measured, decimal? Norm, decimal Waste, decimal? Quantity, decimal? Price, decimal? Total, string Counted,
+    decimal? Needed = null, decimal? Pack = null, string Supplier = "", bool Work = false);
+
+/// <summary>What a project adds to its materials and work, in percent.</summary>
+public sealed record Rates(decimal Overhead, decimal Contingency, decimal Vat);
 
 public sealed record Share(Guid ApartmentId, decimal Cost);
 
 /// <summary>
-/// The whole construction cost. <paramref name="Missing"/> lists what keeps it from being complete, in words.
+/// The whole construction cost; <paramref name="Total"/> is the lines together, before what the rates add. <paramref name="Missing"/> lists what keeps it from being complete, in words.
 /// <paramref name="Apartments"/> spreads it by floor area, as a floor under each apartment's sale price.
 /// </summary>
-public sealed record Cost(IReadOnlyList<CostLine> Lines, decimal Total, decimal GrossArea, IReadOnlyList<string> Missing, IReadOnlyList<Share> Apartments);
+public sealed record Cost(IReadOnlyList<CostLine> Lines, decimal Total, decimal GrossArea, IReadOnlyList<string> Missing, IReadOnlyList<Share> Apartments, Rates? Rates = null)
+{
+    /// <summary>A cost approved before there were rates has none.</summary>
+    private Rates Added => Rates ?? new Rates(0, 0, 0);
+
+    public decimal Overhead => Math.Round(Total * Added.Overhead / 100, 2);
+
+    public decimal Contingency => Math.Round(Total * Added.Contingency / 100, 2);
+
+    public decimal Net => Total + Overhead + Contingency;
+
+    public decimal Vat => Math.Round(Net * Added.Vat / 100, 2);
+
+    public decimal Gross => Net + Vat;
+}
 
 /// <summary>Counts what each floor holds, and prices it with the company's catalog.</summary>
 public static class Costs
@@ -101,22 +120,14 @@ public static class Costs
             : (f.Type is { } type ? items.Where(i => i.Basis == Basis.Fixture && i.Match == type).OrderByDescending(i => i.Active).FirstOrDefault() : null, false);
     }
 
-    public static Cost Calculate(IReadOnlyList<Floor> floors, IReadOnlyList<Apartment> apartments, IReadOnlyList<Item> items, IReadOnlyDictionary<string, Guid> lessons, IReadOnlyList<Extra> extras)
+    public static Cost Calculate(IReadOnlyList<Floor> floors, IReadOnlyList<Apartment> apartments, IReadOnlyList<Item> items, IReadOnlyDictionary<string, Guid> lessons, IReadOnlyList<Extra> extras, Rates rates)
     {
         var measures = floors.Where(f => f.Snapshot is not null).SelectMany(f => Measures(f, items, lessons)).ToList();
         var lines = new List<CostLine>();
         var missing = new List<string>();
         foreach (var item in items.Where(i => i.Active))
         {
-            var counted = measures.Where(m => item.Basis == Basis.Fixture ? m.ItemId == item.Id
-                : m.Basis == item.Basis && (item.Match.Length == 0 || m.Matches.Contains(item.Match, StringComparer.OrdinalIgnoreCase))).Sum(m => m.Quantity);
-            // A drawing taught to be this item counts too, whatever else the item is counted from.
-            if (item.Basis != Basis.Fixture)
-            {
-                counted += measures.Where(m => m.ItemId == item.Id).Sum(m => m.Quantity);
-            }
-
-            var measured = Math.Round((decimal)counted, 3);
+            var measured = Counted(item, measures);
             var extra = extras.Where(e => e.ItemId == item.Id).Sum(e => e.Quantity);
             if (measured == 0 && extra == 0)
             {
@@ -125,9 +136,10 @@ public static class Costs
 
             decimal? net = measured == 0 ? extra : item.Norm is { } norm ? (measured * norm) + extra : null;
             decimal? quantity = net is { } n ? Math.Round(n * (1 + (item.Waste / 100)), 3) : null;
-            if (quantity is { } bought && item.Unit == "copë")
+            var needed = quantity;
+            if (quantity is { } bought && (item.Pack ?? (item.Unit == "copë" ? 1 : null)) is { } pack)
             {
-                quantity = Math.Ceiling(bought);
+                quantity = Math.Ceiling(bought / pack) * pack;
             }
 
             decimal? total = quantity is { } q && item.Price is { } p ? Math.Round(q * p, 2) : null;
@@ -141,7 +153,7 @@ public static class Costs
                 missing.Add($"{item.Name}: mungon çmimi.");
             }
 
-            lines.Add(new CostLine(item.Id, item.Category, item.Name, item.Unit, measured, item.Norm, item.Waste, quantity, item.Price, total, item.Basis));
+            lines.Add(new CostLine(item.Id, item.Category, item.Name, item.Unit, measured, item.Norm, item.Waste, quantity, item.Price, total, item.Basis, needed, item.Pack, item.Supplier, item.Work));
         }
 
         var unnamed = floors.Where(f => f.Snapshot is not null).SelectMany(f => f.Snapshot!.Fixtures.Where(x => x.Category != "furniture").Select(x => (Fixture: x, Item: Recognise(x, f.FixtureItems, items, lessons).Item)))
@@ -151,8 +163,61 @@ public static class Costs
         var sum = lines.Sum(l => l.Total ?? 0);
         var areas = apartments.Select(a => (a.Id, Area: (decimal)AreaOf(a, floors))).ToList();
         var all = areas.Sum(a => a.Area);
-        return new Cost(lines, sum, Math.Round((decimal)measures.Where(m => m.Basis == Basis.GrossArea).Sum(m => m.Quantity), 1), missing,
-            [.. areas.Select(a => new Share(a.Id, all == 0 ? 0 : Math.Round(sum * a.Area / all, 0)))]);
+        var cost = new Cost(lines, sum, Math.Round((decimal)measures.Where(m => m.Basis == Basis.GrossArea).Sum(m => m.Quantity), 1), missing, [], rates);
+        return cost with { Apartments = [.. areas.Select(a => new Share(a.Id, all == 0 ? 0 : Math.Round(cost.Gross * a.Area / all, 0)))] };
+    }
+
+    /// <summary>
+    /// What a package adds to one apartment's price: the difference in material between what it takes out and what it puts
+    /// in, with the company's markup, to the nearest ten. Null while a price or a norm is missing.
+    /// </summary>
+    public static decimal? PackagePrice(Package package, Floor floor, Apartment apartment, IReadOnlyList<Item> items, IReadOnlyDictionary<string, Guid> lessons)
+    {
+        if (floor.Snapshot is not { } whole)
+        {
+            return null;
+        }
+
+        var measures = Measures(floor with { Snapshot = whole.Part(apartment.RoomIds) }, items, lessons).ToList();
+        decimal difference = 0;
+        foreach (var swap in package.Swaps)
+        {
+            if (items.FirstOrDefault(i => i.Id == swap.From) is not { } from || items.FirstOrDefault(i => i.Id == swap.To) is not { } to)
+            {
+                return null;
+            }
+
+            var measured = Counted(from, measures);
+            if (measured == 0)
+            {
+                continue;
+            }
+
+            if (Each(from) is not { } before || Each(to) is not { } after)
+            {
+                return null;
+            }
+
+            difference += measured * (after - before);
+        }
+
+        return Math.Round(difference * (1 + (package.Markup / 100)) / 10, MidpointRounding.AwayFromZero) * 10;
+
+        static decimal? Each(Item i) => i.Price * i.Norm * (1 + (i.Waste / 100));
+    }
+
+    /// <summary>How much of the building an item is counted from.</summary>
+    private static decimal Counted(Item item, List<Measure> measures)
+    {
+        var counted = measures.Where(m => item.Basis == Basis.Fixture ? m.ItemId == item.Id
+            : m.Basis == item.Basis && (item.Match.Length == 0 || m.Matches.Contains(item.Match, StringComparer.OrdinalIgnoreCase))).Sum(m => m.Quantity);
+        // A drawing taught to be this item counts too, whatever else the item is counted from.
+        if (item.Basis != Basis.Fixture)
+        {
+            counted += measures.Where(m => m.ItemId == item.Id).Sum(m => m.Quantity);
+        }
+
+        return Math.Round((decimal)counted, 3);
     }
 
     public static double AreaOf(Apartment apartment, IReadOnlyList<Floor> floors) =>
@@ -214,6 +279,13 @@ public static class Costs
             }
         }
     }
+
+    /// <summary>A room's use, for one the plan does not name.</summary>
+    internal static string RoomName(Room r) => r.Type switch
+    {
+        "bedroom" => "Dhomë gjumi", "bathroom" => "Banjo", "toilet" => "WC", "kitchen" => "Kuzhinë", "corridor" => "Korridor", "living_room" => "Dhomë dite", "balcony" => "Ballkon",
+        "storage" => "Depo", "laundry" => "Lavanderi", "dining_room" => "Ngrënie", _ => string.Create(CultureInfo.InvariantCulture, $"Dhoma {r.Id}"),
+    };
 
     private static string Name(Room r) => r.Name ?? r.Type ?? string.Create(CultureInfo.InvariantCulture, $"Dhoma {r.Id}");
 }

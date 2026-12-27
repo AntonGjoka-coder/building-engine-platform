@@ -78,20 +78,31 @@ public sealed record Snapshot(double Height, IReadOnlyList<Room> Rooms, IReadOnl
             })]);
     }
 
-    /// <summary>One apartment's part: its rooms, the walls around and between them, and what stands in them.</summary>
-    public Snapshot Cut(IReadOnlyCollection<int> roomIds)
+    /// <summary>
+    /// One apartment's part: its rooms, the walls around and between them, and what stands in them. A wall of the building
+    /// runs past its neighbours: only this apartment's stretch of it. Inside, each wall stands between two rooms and no
+    /// more, so that the one to the living room can go while the one to the bathroom stays.
+    /// </summary>
+    public Snapshot Part(IReadOnlyCollection<int> roomIds)
     {
         bool Own(Room? room) => room is not null && roomIds.Contains(room.Id);
         return this with
         {
-            Rooms = [.. Rooms.Where(r => roomIds.Contains(r.Id)).Select(r => r with { Floor = [], Ceiling = [] })],
-            // What the walls are built of is the builder's business.
-            // A wall of the building runs past its neighbours: only this apartment's stretch of it, apart where it stops being inside.
-            Walls = [.. Walls.SelectMany(w => Geometry.Split(w, Rooms, (left, right) => Own(left) && Own(right) ? Side.Inside : Own(left) || Own(right) ? Side.Edge : Side.Elsewhere)
-                .Where(p => p.Kind != Side.Elsewhere).Select((p, i) => p.Part with { Id = (w.Id * 100) + i, Build = [] }))],
-            Fixtures = [.. Fixtures.Where(f => f.Type is not null && f.RoomId is { } room && roomIds.Contains(room)).Select(f => f with { Label = null, Signature = null })],
+            Rooms = [.. Rooms.Where(r => roomIds.Contains(r.Id))],
+            Walls = [.. Walls.SelectMany(w => Geometry.Split(w, Rooms, (left, right) => Own(left) && Own(right) ? (Side.Inside, left!.Id, right!.Id) : (Own(left) || Own(right) ? Side.Edge : Side.Elsewhere, 0, 0),
+                    (before, here, after) => before.Item1 == Side.Inside && here.Item1 == Side.Edge && after.Item1 == Side.Inside)
+                .Where(p => p.Kind.Item1 != Side.Elsewhere).Select((p, i) => p.Part with { Id = (w.Id * 100) + i }))],
+            Fixtures = [.. Fixtures.Where(f => f.RoomId is { } room && roomIds.Contains(room))],
         };
     }
+
+    /// <summary>The apartment's part as a client may see it: what it is built of is the builder's business.</summary>
+    public Snapshot Cut(IReadOnlyCollection<int> roomIds) => Part(roomIds) is var part ? part with
+    {
+        Rooms = [.. part.Rooms.Select(r => r with { Floor = [], Ceiling = [] })],
+        Walls = [.. part.Walls.Select(w => w with { Build = [] })],
+        Fixtures = [.. part.Fixtures.Where(f => f.Type is not null).Select(f => f with { Label = null, Signature = null })],
+    } : part;
 
     /// <summary>The model the Building service makes a 3D file from (building-model v1).</summary>
     public object ToModel() => new
@@ -149,11 +160,15 @@ public static class Geometry
     /// <summary>As far as a wall can cross another without a room beside it.</summary>
     private const double Crossing = 0.7;
 
+    /// <summary>As far as the end of a wall that meets another reaches along it.</summary>
+    private const double Meeting = 0.35;
+
     /// <summary>
     /// A wall cut where what is beside it changes, each part with its kind and its openings. Two parts meet in the
-    /// middle of the wall that crosses there, as walls of a plan do.
+    /// middle of the wall that crosses there, as walls of a plan do. <paramref name="meets"/> says of a short stretch,
+    /// from its kind and those before and after it, that it is only the end of a wall that meets this one.
     /// </summary>
-    public static IReadOnlyList<(Wall Part, T Kind)> Split<T>(Wall wall, IReadOnlyList<Room> rooms, Func<Room?, Room?, T> kind)
+    public static IReadOnlyList<(Wall Part, T Kind)> Split<T>(Wall wall, IReadOnlyList<Room> rooms, Func<Room?, Room?, T> kind, Func<T, T, T, bool>? meets = null)
     {
         var length = wall.Length;
         var count = Math.Max(1, (int)Math.Ceiling(length / Step));
@@ -176,7 +191,8 @@ public static class Geometry
         // A crossing wall leaves a short stretch with no room beside it: shared by the parts on its two sides.
         for (var i = 0; i < runs.Count; i++)
         {
-            if (runs.Count == 1 || !runs[i].Empty || runs[i].To - runs[i].From > Crossing)
+            var met = meets is not null && i > 0 && i + 1 < runs.Count && runs[i].To - runs[i].From <= Meeting && meets(runs[i - 1].Kind, runs[i].Kind, runs[i + 1].Kind);
+            if (runs.Count == 1 || (!met && (!runs[i].Empty || runs[i].To - runs[i].From > Crossing)))
             {
                 continue;
             }

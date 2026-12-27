@@ -14,7 +14,9 @@ public sealed record StageRequest(string? To, string? Note, bool WithoutCost);
 
 public sealed record ApartmentRequest(string? Code, int[]? RoomIds);
 
-public sealed record SaleRequest(string? Status, decimal? Price, string? Note);
+public sealed record SaleRequest(string? Status, decimal? Price, string? Note, string? Buyer = null, DateOnly? ReservedUntil = null);
+
+public sealed record PlaceRequest(double? Lat, double? Lng);
 
 public sealed record PriceByAreaRequest(decimal PerSquareMeter, decimal FloorPremiumPercent);
 
@@ -22,7 +24,7 @@ public sealed record FixtureItemRequest(Guid ItemId);
 
 public sealed record ExtraRequest(Guid ItemId, decimal Quantity, string? Note);
 
-public sealed record Project(Guid Id, string Name, string Location, string Description, string Stage, string Listing, DateTimeOffset CreatedAt);
+public sealed record Project(Guid Id, string Name, string Location, string Description, string Stage, string Listing, DateTimeOffset CreatedAt, decimal Overhead, decimal Contingency, decimal Vat, double? Lat, double? Lng);
 
 /// <summary>The stages a project goes through, in order.</summary>
 public static class Stage
@@ -46,9 +48,13 @@ public static class Stage
 /// <summary>A company's projects: floors read from plans, apartments, approvals, cost, sale prices.</summary>
 public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
 {
-    private const string Columns = "p.id, p.name, p.location, p.description, p.stage, p.listing, p.created_at";
+    private const string Columns = "p.id, p.name, p.location, p.description, p.stage, p.listing, p.created_at, p.overhead, p.contingency, p.vat, p.lat, p.lng";
 
-    private static Project Read(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.Time(6));
+    /// <summary>How many columns <see cref="Read"/> takes.</summary>
+    private const int Own = 12;
+
+    private static Project Read(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetString(5), r.Time(6),
+        r.GetDecimal(7), r.GetDecimal(8), r.GetDecimal(9), r.IsDBNull(10) ? null : r.GetDouble(10), r.IsDBNull(11) ? null : r.GetDouble(11));
 
     public async Task<object> ListAsync(Caller caller, CancellationToken ct) => await db.ListAsync($"""
         SELECT {Columns},
@@ -59,7 +65,7 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
                (SELECT m.task FROM members m WHERE m.project_id = p.id AND m.user_id = $2)
         FROM projects p WHERE p.company_id = $1 AND ($3 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id = p.id AND m.user_id = $2))
         ORDER BY p.created_at DESC
-        """, r => new { Project = Read(r), Floors = r.GetInt64(7), Apartments = r.GetInt64(8), Sold = r.GetInt64(9), NewRequests = r.GetInt64(10), Task = r.Text(11) }, ct,
+        """, r => new { Project = Read(r), Floors = r.GetInt64(Own), Apartments = r.GetInt64(Own + 1), Sold = r.GetInt64(Own + 2), NewRequests = r.GetInt64(Own + 3), Task = r.Text(Own + 4) }, ct,
         caller.CompanyId, caller.UserId, caller.Has(Can.AllProjects));
 
     public async Task<Guid> CreateAsync(Caller caller, ProjectRequest request, CancellationToken ct)
@@ -82,6 +88,19 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
         await FindAsync(caller, id, ct);
         await db.ExecuteAsync("UPDATE projects SET name = $2, location = $3, description = $4, listing = $5 WHERE id = $1", ct,
             id, Check.Text(request.Name, "emri i projektit"), Check.Optional(request.Location, "vendi", 200), Check.Optional(request.Description, "përshkrimi"), request.Listing == "preview" ? "preview" : "sale");
+    }
+
+    /// <summary>Where the building stands, for the clients' map; nowhere takes it off the map.</summary>
+    public async Task PlaceAsync(Caller caller, Guid id, PlaceRequest request, CancellationToken ct)
+    {
+        caller.Require(Can.ManageProjects);
+        await FindAsync(caller, id, ct);
+        if (request.Lat is null != request.Lng is null || request.Lat is < -85 or > 85 || request.Lng is < -180 or > 180)
+        {
+            throw RefusedException.Invalid("Zgjidhni një vend në hartë.");
+        }
+
+        await db.ExecuteAsync("UPDATE projects SET lat = $2, lng = $3 WHERE id = $1", ct, id, request.Lat, request.Lng);
     }
 
     /// <summary>The project, when it is the caller's company's and the caller may see it.</summary>
@@ -115,6 +134,7 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
         var items = await catalog.ItemsAsync(caller.CompanyId, ct);
         var lessons = await catalog.LessonsAsync(caller.CompanyId, ct);
         var seesCost = caller.Has(Can.ViewCosts);
+        var seesBuyers = caller.Has(Can.EditPrices) || caller.Has(Can.AnswerRequests);
         return new
         {
             project,
@@ -124,7 +144,7 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
                 rooms = f.Snapshot?.Rooms.Select(r => new { r.Id, r.Name, r.Type, r.Outline, r.Area }),
                 walls = f.Snapshot?.Walls.Select(w => new { w.Id, w.Start, w.End, w.Thickness }),
             }),
-            apartments = apartments.Select(a => new { a.Id, a.FloorId, a.Code, a.RoomIds, a.Status, a.Price, a.Note, area = Costs.AreaOf(a, floors) }),
+            apartments = apartments.Select(a => new { a.Id, a.FloorId, a.Code, a.RoomIds, a.Status, a.Price, a.Note, Buyer = seesBuyers ? a.Buyer : "", a.ReservedUntil, area = Costs.AreaOf(a, floors) }),
             components = floors.SelectMany(f => Costs.Components(f, apartments, items, lessons)),
             cost = seesCost ? await CostAsync(project, floors, apartments, items, lessons, ct) : null,
             extras = seesCost ? await ExtrasAsync(id, ct) : null,
@@ -332,8 +352,9 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
             throw RefusedException.Invalid("Statusi: e lirë, e rezervuar, e shitur ose e fshehur.");
         }
 
-        var changed = await db.ExecuteAsync("UPDATE apartments a SET status = $3, price = $4, note = $5 FROM floors f WHERE a.id = $1 AND f.id = a.floor_id AND f.project_id = $2", ct,
-            apartmentId, id, request.Status, Check.Price(request.Price), Check.Optional(request.Note, "shënimi", 500));
+        var changed = await db.ExecuteAsync("UPDATE apartments a SET status = $3, price = $4, note = $5, buyer = $6, reserved_until = $7 FROM floors f WHERE a.id = $1 AND f.id = a.floor_id AND f.project_id = $2", ct,
+            apartmentId, id, request.Status, Check.Price(request.Price), Check.Optional(request.Note, "shënimi", 500),
+            request.Status is "reserved" or "sold" ? Check.Optional(request.Buyer, "blerësi", 200) : "", request.Status == "reserved" ? request.ReservedUntil : null);
         if (changed == 0)
         {
             throw RefusedException.Missing("Banesa");
@@ -388,6 +409,26 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
         await db.ExecuteAsync("INSERT INTO extras (id, project_id, item_id, quantity, note) VALUES ($1, $2, $3, $4, $5)", ct, Guid.NewGuid(), id, request.ItemId, request.Quantity, Check.Optional(request.Note, "shënimi", 300));
     }
 
+    public async Task SetRatesAsync(Caller caller, Guid id, Rates rates, CancellationToken ct)
+    {
+        await ForCostingAsync(caller, id, ct);
+        if (rates.Overhead is < 0 or > 100 || rates.Contingency is < 0 or > 100 || rates.Vat is < 0 or > 100)
+        {
+            throw RefusedException.Invalid("Përqindjet janë 0 deri 100.");
+        }
+
+        await db.ExecuteAsync("UPDATE projects SET overhead = $2, contingency = $3, vat = $4 WHERE id = $1", ct, id, rates.Overhead, rates.Contingency, rates.Vat);
+    }
+
+    /// <summary>The project's cost as it stands, for the files made of it.</summary>
+    public async Task<(Project Project, Cost Cost)> CostOfAsync(Caller caller, Guid id, CancellationToken ct)
+    {
+        caller.Require(Can.ViewCosts);
+        var project = await FindAsync(caller, id, ct);
+        return (project, await CostAsync(project, await FloorsAsync(id, ct), await ApartmentsAsync(id, ct), await catalog.ItemsAsync(caller.CompanyId, ct), await catalog.LessonsAsync(caller.CompanyId, ct), ct)
+            ?? throw RefusedException.Missing("Kostoja"));
+    }
+
     public async Task RemoveExtraAsync(Caller caller, Guid id, Guid extraId, CancellationToken ct)
     {
         await ForCostingAsync(caller, id, ct);
@@ -398,7 +439,7 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
     private async Task<Cost?> CostAsync(Project project, IReadOnlyList<Floor> floors, IReadOnlyList<Apartment> apartments, IReadOnlyList<Item> items, IReadOnlyDictionary<string, Guid> lessons, CancellationToken ct) =>
         project.Stage is Stage.Pricing or Stage.Published
             ? await db.FirstAsync("SELECT cost FROM projects WHERE id = $1 AND cost IS NOT NULL", r => r.Json<Cost>(0)!, ct, project.Id)
-            : Costs.Calculate(floors, apartments, items, lessons, await ExtrasAsync(project.Id, ct));
+            : Costs.Calculate(floors, apartments, items, lessons, await ExtrasAsync(project.Id, ct), new Rates(project.Overhead, project.Contingency, project.Vat));
 
     private Task<List<Extra>> ExtrasAsync(Guid id, CancellationToken ct) =>
         db.ListAsync("SELECT id, item_id, quantity, note FROM extras WHERE project_id = $1", r => new Extra(r.GetGuid(0), r.GetGuid(1), r.GetDecimal(2), r.GetString(3)), ct, id);
@@ -507,8 +548,8 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
         r => new Floor(r.GetGuid(0), r.GetString(1), r.GetInt32(2), r.GetGuid(3), r.GetString(4), r.Text(5), r.Json<Snapshot>(6), r.Json<Dictionary<string, Guid>>(7)!), ct, projectId);
 
     public Task<List<Apartment>> ApartmentsAsync(Guid projectId, CancellationToken ct) => db.ListAsync(
-        "SELECT a.id, a.floor_id, a.code, a.room_ids, a.status, a.price, a.note FROM apartments a JOIN floors f ON f.id = a.floor_id WHERE f.project_id = $1 ORDER BY f.level, a.code",
-        r => new Apartment(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetFieldValue<int[]>(3), r.GetString(4), r.Number(5), r.GetString(6)), ct, projectId);
+        "SELECT a.id, a.floor_id, a.code, a.room_ids, a.status, a.price, a.note, a.buyer, a.reserved_until FROM apartments a JOIN floors f ON f.id = a.floor_id WHERE f.project_id = $1 ORDER BY f.level, a.code",
+        r => new Apartment(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetFieldValue<int[]>(3), r.GetString(4), r.Number(5), r.GetString(6), r.GetString(7), r.IsDBNull(8) ? null : r.GetFieldValue<DateOnly>(8)), ct, projectId);
 
     private static (string, object?[]) Insert(Guid floorId, string code, int[] rooms) =>
         ("INSERT INTO apartments (id, floor_id, code, room_ids) VALUES ($1, $2, $3, $4)", [Guid.NewGuid(), floorId, code, rooms]);

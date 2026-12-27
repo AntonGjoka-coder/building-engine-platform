@@ -63,6 +63,11 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
             (HttpMethod.Delete, $"projects/{project}/floors/{floor}", null),
             (HttpMethod.Put, $"projects/{project}/apartments/{home}/sale", new { status = "sold", price = 1 }),
             (HttpMethod.Get, $"projects/{project}/requests", null),
+            (HttpMethod.Get, $"projects/{project}/cost.pdf", null),
+            (HttpMethod.Get, $"projects/{project}/shopping.xlsx", null),
+            (HttpMethod.Get, $"projects/{project}/packages", null),
+            (HttpMethod.Put, $"projects/{project}/rates", new { overhead = 1, contingency = 1, vat = 18 }),
+            (HttpMethod.Put, $"projects/{project}/place", new { lat = 42.6, lng = 21.1 }),
             (HttpMethod.Put, $"catalog/{item["id"]}", item),
             (HttpMethod.Put, $"team/users/{user}", new { roleId = role, active = true }),
             (HttpMethod.Post, $"team/users/{user}/invitation", new { }),
@@ -83,6 +88,7 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
 
         // Nor can an own project take in another company's people or prices.
         var mine = await other.ProjectAsync();
+        Assert.Equal(HttpStatusCode.BadRequest, (await other.RefusedAsync(HttpMethod.Post, "packages", new { name = "X", markup = 0, swaps = new[] { new { from = item["id"]!.GetValue<Guid>(), to = item["id"]!.GetValue<Guid>() } } })).Status);
         await other.RefusedAsync(HttpMethod.Put, $"projects/{mine}/members/{user}", new { task = "" });
         await other.RefusedAsync(HttpMethod.Post, $"projects/{mine}/extras", new { itemId = item["id"]!.GetValue<Guid>(), quantity = 1 });
         // And someone not signed in sees none of it.
@@ -158,7 +164,7 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
         Assert.Equal((6m, 60m), (boilers["quantity"]!.GetValue<decimal>(), boilers["total"]!.GetValue<decimal>()));
         var total = cost["total"]!.GetValue<decimal>();
         // Each apartment's share is in whole euros.
-        Assert.Equal((double)total, List(cost, "apartments").Sum(a => a!["cost"]!.GetValue<double>()), 3.0);
+        Assert.Equal((double)cost["gross"]!.GetValue<decimal>(), List(cost, "apartments").Sum(a => a!["cost"]!.GetValue<double>()), 3.0);
         await owner.MoveAsync(project, "pricing");
 
         // What was approved stays, whatever happens to the prices afterwards.
@@ -249,5 +255,85 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
         var after = List(await owner.GetAsync($"projects/{project}"), "apartments");
         Assert.Equal(before, after.Select(a => (a!["code"]!.GetValue<string>(), a["area"]!.GetValue<double>())));
         Assert.All(after, a => Assert.All(List(a!, "roomIds"), r => Assert.True(r!.GetValue<int>() > 50)));
+    }
+
+    [Fact]
+    public async Task What_is_bought_is_whole_packs_from_its_supplier_and_the_rates_come_on_top()
+    {
+        var owner = await Service.CompanyAsync("Blerja");
+        var project = await owner.ProjectAsync();
+        await owner.FloorAsync(project, 1);
+        await owner.NameAllAsync(project);
+        await owner.PriceAllAsync();
+        var item = (await owner.GetAsync("catalog")).AsArray().First(i => i!["name"]!.GetValue<string>() == "Bojler")!.DeepClone();
+        (item["pack"], item["supplier"], item["waste"]) = (4, "Ndërtimtari Alba", 0);
+        await owner.PutAsync($"catalog/{item["id"]}", item);
+        await owner.MoveAsync(project, "review");
+        await owner.MoveAsync(project, "costing");
+        await owner.PutAsync($"projects/{project}/rates", new { overhead = 10, contingency = 5, vat = 18 });
+
+        var cost = (await owner.GetAsync($"projects/{project}"))["cost"]!;
+        var boilers = List(cost, "lines").First(l => l!["name"]!.GetValue<string>() == "Bojler")!;
+        Assert.Equal((3m, 4m, 40m), (boilers["needed"]!.GetValue<decimal>(), boilers["quantity"]!.GetValue<decimal>(), boilers["total"]!.GetValue<decimal>()));
+        decimal Of(string name) => cost[name]!.GetValue<decimal>();
+        Assert.Equal((double)Of("total") * 1.15, (double)Of("net"), 0.02);
+        Assert.Equal((double)Of("net") * 1.18, (double)Of("gross"), 0.02);
+        Assert.Equal((double)Of("gross"), List(cost, "apartments").Sum(a => a!["cost"]!.GetValue<double>()), 3.0);
+
+        Assert.True((await owner.FileAsync($"projects/{project}/cost.pdf")).Bytes.AsSpan().StartsWith("%PDF"u8));
+        Assert.True((await owner.FileAsync($"projects/{project}/cost.xlsx")).Bytes.AsSpan().StartsWith("PK"u8));
+        using var file = new MemoryStream((await owner.FileAsync($"projects/{project}/shopping.xlsx?supplier=Nd%C3%ABrtimtari%20Alba")).Bytes);
+        using var book = DocumentFormat.OpenXml.Packaging.SpreadsheetDocument.Open(file, false);
+        var text = book.WorkbookPart!.WorksheetParts.Single().Worksheet!.InnerText;
+        Assert.Contains("Bojler", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Beton", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_client_chooses_a_package_and_the_team_answers_each_change()
+    {
+        var owner = await Service.CompanyAsync("Paketat");
+        var project = await owner.PublishedAsync();
+        var catalog = (await owner.GetAsync("catalog")).AsArray();
+        var from = catalog.First(i => i!["name"]!.GetValue<string>() == "Bojler")!;
+        var better = from.DeepClone();
+        (better["name"], better["price"], better["basis"], better["match"], better["symbol"]) = ("Bojler i madh", 110, "manual", "", "");
+        var to = (await owner.PostAsync("catalog", better))!["id"]!.GetValue<Guid>();
+        var concrete = catalog.First(i => i!["basis"]!.GetValue<string>().StartsWith("gross", StringComparison.Ordinal))!["id"]!.GetValue<Guid>();
+        await owner.RefusedAsync(HttpMethod.Post, "packages", new { name = "X", markup = 0, swaps = new[] { new { from = concrete, to } } });
+        await owner.PostAsync("packages", new { name = "Plus", description = "", markup = 20, swaps = new[] { new { from = from["id"]!.GetValue<Guid>(), to } } });
+
+        var visitor = Service.Visitor();
+        var found = List(new System.Text.Json.Nodes.JsonObject { ["all"] = await visitor.GetAsync("public/apartments") }, "all").Where(a => a!["slug"]!.GetValue<string>() == "Paketat").ToList();
+        Assert.Equal(3, found.Count);
+        Assert.All(found, a => Assert.True(a!["area"]!.GetValue<double>() > 20));
+        await owner.PutAsync($"projects/{project}/place", new { lat = 42.6, lng = 21.1 });
+        var id = found[0]!["id"]!.GetValue<Guid>();
+        await owner.PutAsync($"projects/{project}/apartments/{id}/sale", new { status = "reserved", price = 70000, buyer = "Arta Fetahu", reservedUntil = "2027-02-01" });
+        var home = await visitor.GetAsync($"public/companies/Paketat/apartments/{id}");
+        Assert.DoesNotContain("Fetahu", home.ToJsonString(), StringComparison.Ordinal);
+        var plus = List(home, "packages")[0]!;
+        // One boiler, 100 more, with the markup; the item's own waste of nothing.
+        Assert.Equal(120m, plus["price"]!.GetValue<decimal>());
+        Assert.Equal("application/pdf", (await visitor.FileAsync($"public/companies/Paketat/apartments/{id}/sheet.pdf?page=/Paketat")).Type);
+
+        var walls = home["model"]!["floors"]![0]!["walls"]!.AsArray().Select(w => new { id = w!["id"]!.GetValue<int>(), start = w["start"], end = w["end"], thickness = w["thickness"], openings = Array.Empty<object>() });
+        object Layout(string floor) => new { walls, windows = Array.Empty<int>(), rooms = new[] { new { id = 1, floor, paint = "sage" } }, furniture = new[] { new { type = "sofa", x = 1.5, y = 2.5, rotation = 90 } } };
+        var ask = $"public/companies/Paketat/apartments/{id}/requests";
+        await visitor.RefusedAsync(HttpMethod.Post, ask, new { name = "Arta", contact = "044", message = "A bëhet kështu?", layout = Layout(new string('x', 40)) });
+        var token = (await visitor.PostAsync(ask, new { name = "Arta", contact = "044", message = "A bëhet kështu?", layout = Layout("dark"), packageId = plus["id"]!.GetValue<Guid>() }))!["token"]!.GetValue<string>();
+        var request = (await owner.GetAsync("requests"))[0]!;
+        Assert.Equal(("Plus", 120m), (request["package"]!["name"]!.GetValue<string>(), request["package"]!["price"]!.GetValue<decimal>()));
+
+        var answer = $"projects/{project}/requests/{request["id"]}/answer";
+        object Reply(string floor, decimal? price) => new { message = "", days = 4, answers = new object[] { new { key = "w1", text = "Hiqet muri", verdict = "yes", price = 500 }, new { key = "f1", text = "Dysheme e re", verdict = floor, price }, new { key = "p1", text = "Bojë", verdict = "no" } } };
+        await owner.RefusedAsync(HttpMethod.Post, answer, Reply("yes", null));
+        await owner.PostAsync(answer, Reply("ask", null));
+        Assert.Null((await visitor.GetAsync($"public/requests/{token}"))["request"]!["price"]);
+        await visitor.RefusedAsync(HttpMethod.Post, $"public/requests/{token}", new { decision = "accepted" });
+        await owner.PostAsync(answer, Reply("yes", 250));
+        var seen = (await visitor.GetAsync($"public/requests/{token}"))["request"]!;
+        Assert.Equal((750m, 4, 3), (seen["price"]!.GetValue<decimal>(), seen["days"]!.GetValue<int>(), List(seen, "answers").Count));
+        await visitor.PostAsync($"public/requests/{token}", new { decision = "accepted" });
     }
 }

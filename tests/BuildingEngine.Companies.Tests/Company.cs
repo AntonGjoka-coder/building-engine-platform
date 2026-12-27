@@ -93,6 +93,13 @@ public sealed class User(HttpClient http)
 {
     public async Task<JsonNode> GetAsync(string path) => (await SendAsync(HttpMethod.Get, path, null))!;
 
+    public async Task<(string Type, byte[] Bytes)> FileAsync(string path)
+    {
+        using var response = await CallAsync(HttpMethod.Get, path, null);
+        response.EnsureSuccessStatusCode();
+        return (response.Content.Headers.ContentType!.MediaType!, await response.Content.ReadAsByteArrayAsync());
+    }
+
     public Task<JsonNode?> PostAsync(string path, object body) => SendAsync(HttpMethod.Post, path, body);
 
     public Task<JsonNode?> PutAsync(string path, object body) => SendAsync(HttpMethod.Put, path, body);
@@ -128,6 +135,23 @@ public sealed class User(HttpClient http)
         {
             await PutAsync($"projects/{project}/floors/{c["floorId"]}/fixtures/{c["fixtureId"]}", new { itemId = item });
         }
+    }
+
+    /// <summary>A project of one floor, with a cost and prices, that clients see.</summary>
+    public async Task<Guid> PublishedAsync(string name = "Rezidenca")
+    {
+        var project = await ProjectAsync(name);
+        await FloorAsync(project, 1);
+        await NameAllAsync(project);
+        await PriceAllAsync();
+        foreach (var stage in new[] { "review", "costing", "pricing" })
+        {
+            await MoveAsync(project, stage);
+        }
+
+        await PostAsync($"projects/{project}/prices", new { perSquareMeter = 1000, floorPremiumPercent = 0 });
+        await MoveAsync(project, "published");
+        return project;
     }
 
     /// <summary>Gives every catalog item a price of 10 and, where there is none, a norm of 2.</summary>
