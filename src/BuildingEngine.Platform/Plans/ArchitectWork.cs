@@ -91,12 +91,12 @@ public static class ArchitectWork
     }
 
     /// <summary>The room along the walls' centrelines, so that a fixture mounted on a wall is still in its room.</summary>
-    private static List<(double X, double Y)> Outline(JsonElement room) =>
+    internal static List<(double X, double Y)> Outline(JsonElement room) =>
         room.TryGetProperty("centerline", out var line)
             ? [.. line.EnumerateArray().Select(p => (p.GetProperty("x").GetDouble(), p.GetProperty("y").GetDouble()))]
             : [];
 
-    private static int? RoomAt(JsonElement rooms, double x, double y)
+    internal static int? RoomAt(JsonElement rooms, double x, double y)
     {
         foreach (var room in rooms.GetProperty("rooms").EnumerateArray())
         {
@@ -125,7 +125,7 @@ public static class ArchitectWork
     }
 
     /// <summary>The outline's centroid, or for a room whose centroid is outside it (an L), the middle of a corner's triangle that is inside.</summary>
-    private static (double X, double Y)? PointInside(List<(double X, double Y)> outline)
+    internal static (double X, double Y)? PointInside(List<(double X, double Y)> outline)
     {
         double area = 0, cx = 0, cy = 0;
         for (var i = 0; i < outline.Count; i++)

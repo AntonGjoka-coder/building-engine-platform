@@ -82,7 +82,8 @@ public sealed record PlanJob(
     JsonElement? Model,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    JsonElement? Kept = null);
+    JsonElement? Kept = null,
+    JsonElement? RoomBuilds = null);
 
 /// <summary>
 /// The platform's job queue, a table in its own PostgreSQL database. Workers claim the oldest due job with
@@ -151,10 +152,11 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             created_at timestamptz NOT NULL DEFAULT now()
         );
         ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS kept jsonb;
+        ALTER TABLE plan_jobs ADD COLUMN IF NOT EXISTS room_builds jsonb;
         ALTER TABLE plan_jobs ADD CONSTRAINT plan_jobs_status_check CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'needs_scale'));
         """;
 
-    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, attempts, error, scale, walls, openings, rooms, room_types, fixtures, heights, model, created_at, updated_at, kept";
+    private const string Columns = "id, status, document_id, file_name, page, scale_denominator, meters_per_point, scale_source, attempts, error, scale, walls, openings, rooms, room_types, fixtures, heights, model, created_at, updated_at, kept, room_builds";
 
     public async Task MigrateAsync(CancellationToken ct)
     {
@@ -257,7 +259,7 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         await using var command = db.CreateCommand($"""
             UPDATE plan_jobs
             SET scale_denominator = $2, meters_per_point = $3, scale_source = 'architect', status = 'queued', attempts = 0,
-                run_after = now(), lease_until = NULL, error = NULL, walls = NULL, openings = NULL, rooms = NULL, room_types = NULL, fixtures = NULL, heights = NULL, model = NULL, kept = NULL, updated_at = now()
+                run_after = now(), lease_until = NULL, error = NULL, walls = NULL, openings = NULL, rooms = NULL, room_types = NULL, fixtures = NULL, heights = NULL, model = NULL, kept = NULL, room_builds = NULL, updated_at = now()
             WHERE id = $1 AND status <> 'running'
             RETURNING {Columns}
             """);
@@ -328,6 +330,22 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
         command.Parameters.Add(new() { Value = walls.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
         command.Parameters.Add(new() { Value = openings.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
         command.Parameters.Add(new() { Value = (object?)kept?.GetRawText() ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Jsonb });
+        return await ReadAsync(command, ct);
+    }
+
+    /// <summary>
+    /// What the builder says the floors and ceilings are made of (see <see cref="Plans.Build"/>). Nothing is read again.
+    /// Refused (null) while a worker runs the job or before the rooms exist.
+    /// </summary>
+    public async Task<PlanJob?> SetRoomBuildsAsync(Guid id, JsonElement builds, CancellationToken ct)
+    {
+        await using var command = db.CreateCommand($"""
+            UPDATE plan_jobs SET room_builds = $2, updated_at = now()
+            WHERE id = $1 AND status IN ('succeeded', 'failed') AND rooms IS NOT NULL
+            RETURNING {Columns}
+            """);
+        command.Parameters.Add(new() { Value = id });
+        command.Parameters.Add(new() { Value = builds.GetRawText(), NpgsqlDbType = NpgsqlDbType.Jsonb });
         return await ReadAsync(command, ct);
     }
 
@@ -411,7 +429,8 @@ public sealed class PlanJobStore(NpgsqlDataSource db, JobOptions options)
             await Json(17),
             reader.GetFieldValue<DateTimeOffset>(18),
             reader.GetFieldValue<DateTimeOffset>(19),
-            await Json(20));
+            await Json(20),
+            await Json(21));
     }
 
     public static string StatusName(PlanJobStatus status) => status == PlanJobStatus.NeedsScale ? "needs_scale" : status.ToString().ToLowerInvariant();

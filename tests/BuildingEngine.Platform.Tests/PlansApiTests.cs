@@ -691,6 +691,63 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Single(lessons["openings"]!.AsArray());
     }
 
+    /// <summary>Run by <see cref="MaterialsTests"/> on a database of its own.</summary>
+    internal async Task CheckTheBuildersMaterialsAreKept()
+    {
+        static object Room(int id, double x0, double x1) => new
+        {
+            id, labels = Array.Empty<string>(),
+            centerline = new[] { new { x = x0, y = 0.0 }, new { x = x1, y = 0.0 }, new { x = x1, y = 50.0 }, new { x = x0, y = 50.0 } },
+        };
+        var steps = new FakeSteps { CannedWalls = [CannedWall(1, 0, ["A-WALL"])], CannedOpenings = [CannedOpening(1, 1, "door", "w90")], CannedRooms = [Room(1, 0, 100)] };
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        var worker = platform.Services.GetRequiredService<PlanJobWorker>();
+        var id = (await Post(client, "1:100", HttpStatusCode.Accepted))["id"]!.GetValue<Guid>();
+        object floor = new[] { new { material = "Parket", thicknessMeters = 0.014 }, new { material = "Estrih", thicknessMeters = 0.05 } };
+        Task<HttpResponseMessage> Rooms(object rooms) => client.PutAsJsonAsync($"/api/v1/plans/{id}/room-builds", new { rooms });
+        Task<HttpResponseMessage> Walls(object wall) => client.PutAsJsonAsync($"/api/v1/plans/{id}/walls", new { walls = new[] { wall } });
+        var (start, end) = (new { x = 0, y = 0 }, new { x = 100, y = 0 });
+        var (from, to) = (new { x = 40, y = 0 }, new { x = 65, y = 0 });
+        async Task<JsonObject> Read() => (await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{id}"))!;
+
+        Assert.Equal(HttpStatusCode.Conflict, (await Rooms(new[] { new { roomId = 1, floor } })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+        Assert.Empty((await Read())["roomBuilds"]!.AsArray());
+
+        // A room it does not have, a layer without a material, and layers that do not add up to the wall are refused.
+        Assert.Equal(HttpStatusCode.BadRequest, (await Rooms(new[] { new { roomId = 7, floor } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Rooms(new[] { new { roomId = 1, floor = new[] { new { material = " ", thicknessMeters = 0.01 } } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Walls(new { id = 1, start, end, build = new[] { new { material = "Tulla", thicknessMeters = 0.12 } } })).StatusCode);
+
+        // The floor changes nothing on the model: nothing is read again.
+        var calls = steps.Calls.Count;
+        Assert.Equal(HttpStatusCode.OK, (await Rooms(new[] { new { roomId = 1, floor } })).StatusCode);
+        Assert.False(await worker.RunOneAsync(CancellationToken.None));
+        Assert.Equal(calls, steps.Calls.Count);
+
+        var build = new[] { new { material = "Suva", thicknessMeters = 0.015 }, new { material = "Tulla", thicknessMeters = 0.15 }, new { material = "Suva", thicknessMeters = 0.015 } };
+        Assert.Equal(HttpStatusCode.OK, (await Walls(new { id = 1, start, end, build, openings = new[] { new { id = 1, kind = "door", start = from, end = to, material = "Dru" } } })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+
+        // Another edit that says nothing of them keeps them, and the floor finds its room though it is numbered again.
+        steps.CannedRooms = [Room(1, 0, 40), Room(2, 40, 100)];
+        Assert.Equal(HttpStatusCode.OK, (await Walls(new { id = 1, start, end, openings = new[] { new { id = 1, kind = "door", start = from, end = to } } })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+        var plan = await Read();
+        Assert.Equal(["Suva", "Tulla", "Suva"], plan["walls"]!["walls"]![0]!["build"]!.AsArray().Select(l => l!["material"]!.GetValue<string>()));
+        Assert.Equal("Dru", plan["openings"]!["openings"]![0]!["material"]!.GetValue<string>());
+        var room = Assert.Single(plan["roomBuilds"]!.AsArray())!;
+        Assert.Equal((2, 2, 0), (room["roomId"]!.GetValue<int>(), room["floor"]!.AsArray().Count, room["ceiling"]!.AsArray().Count));
+
+        // A thickness the layers no longer add up to takes them away; an empty material takes the door's away.
+        Assert.Equal(HttpStatusCode.OK, (await Walls(new { id = 1, start, end, thicknessMeters = 0.25, openings = new[] { new { id = 1, kind = "door", start = from, end = to, material = "" } } })).StatusCode);
+        await worker.RunOneAsync(CancellationToken.None);
+        plan = await Read();
+        Assert.Null(plan["walls"]!["walls"]![0]!["build"]);
+        Assert.Null(plan["openings"]!["openings"]![0]!["material"]);
+    }
+
     /// <summary>Run by <see cref="WallEditTests"/> on a database of its own: the lessons it leaves would reach the other tests' plans.</summary>
     internal async Task CheckAWallEditKeepsTheArchitectsWork()
     {
@@ -757,6 +814,12 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         Assert.Equal(id, list![0]!["id"]!.GetValue<Guid>());
         Assert.Null(list[0]!["walls"]);
     }
+}
+
+public sealed class MaterialsTests(TestDatabase database) : IClassFixture<TestDatabase>
+{
+    [Fact]
+    public Task The_builders_materials_are_kept_through_later_edits() => new PlansApiTests(database).CheckTheBuildersMaterialsAreKept();
 }
 
 public sealed class WallEditTests(TestDatabase database) : IClassFixture<TestDatabase>

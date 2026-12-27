@@ -244,6 +244,29 @@ plans.MapPut("/{id:guid}/walls", async (Guid id, SetWallsRequest request, PlanJo
     return Results.Ok(PlanResponse.From(updated));
 });
 
+// What the builder says each room's floor and ceiling are made of. Nothing is read again: they do not change the model.
+plans.MapPut("/{id:guid}/room-builds", async (Guid id, SetRoomBuildsRequest request, PlanJobStore jobs, CancellationToken ct) =>
+{
+    if (await jobs.GetAsync(id, ct) is not { } job)
+    {
+        return Results.Problem("No such plan.", statusCode: StatusCodes.Status404NotFound);
+    }
+
+    if (job.Rooms is not { } rooms || job.Status is not (PlanJobStatus.Succeeded or PlanJobStatus.Failed))
+    {
+        return Results.Problem("The plan's rooms are not read yet; give their materials once it stops.", statusCode: StatusCodes.Status409Conflict);
+    }
+
+    if (Build.Store(rooms, request.Rooms ?? [], out var problem) is not { } builds)
+    {
+        return Results.Problem(problem, statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    return await jobs.SetRoomBuildsAsync(id, builds, ct) is { } updated
+        ? Results.Ok(PlanResponse.From(updated))
+        : Results.Problem("The plan is being read now; give the materials once it stops.", statusCode: StatusCodes.Status409Conflict);
+});
+
 // The plan's model as a 3D file (binary glTF), made by the Building service from the stored model.
 plans.MapGet("/{id:guid}/model.glb", async (Guid id, PlanJobStore jobs, BuildingClient building, CancellationToken ct) =>
 {

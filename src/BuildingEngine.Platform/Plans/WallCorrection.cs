@@ -8,14 +8,17 @@ public sealed record WallPoint(double X, double Y);
 /// <summary>
 /// An opening as the editor sends it back: its jambs in the page frame (projected onto its wall), its kind, and the
 /// detected opening's id when it is one. <see cref="Confirmed"/> marks a detected opening the architect checked.
+/// <see cref="Material"/> is what it is made of: left out it stays as it was, empty takes it away.
 /// </summary>
-public sealed record EditedOpening(int? Id, string? Kind, WallPoint? Start, WallPoint? End, bool? Confirmed);
+public sealed record EditedOpening(int? Id, string? Kind, WallPoint? Start, WallPoint? End, bool? Confirmed, string? Material = null);
 
 /// <summary>
 /// A wall as the editor sends it back, in the page frame of wall-candidates v1 (points). <see cref="Id"/> is the
 /// detected wall's id, or null for a wall the architect drew. A thickness left out keeps the detected one.
+/// <see cref="Build"/> is its layers from the left face (looking from start to end) to the right, which add up to its
+/// thickness: left out they stay as they were, empty takes them away.
 /// </summary>
-public sealed record EditedWall(int? Id, WallPoint? Start, WallPoint? End, double? ThicknessMeters, IReadOnlyList<EditedOpening>? Openings);
+public sealed record EditedWall(int? Id, WallPoint? Start, WallPoint? End, double? ThicknessMeters, IReadOnlyList<EditedOpening>? Openings, IReadOnlyList<BuildLayer>? Build = null);
 
 /// <summary>Body of <c>PUT /api/v1/plans/{id}/walls</c>: every wall of the plan, with its openings, as the architect left it.</summary>
 public sealed record SetWallsRequest(IReadOnlyList<EditedWall>? Walls);
@@ -39,6 +42,9 @@ public static class WallCorrection
 
     private const double MinThickness = 0.02;
     private const double MaxThickness = 2.0;
+
+    /// <summary>How far a wall's layers may be from its thickness: rounding, no more.</summary>
+    private const double BuildTolerance = 0.0015;
 
     public static (JsonElement Walls, JsonElement Openings, WallTeachings Lessons)? Apply(
         JsonElement storedWalls, JsonElement storedOpenings, IReadOnlyList<EditedWall> edited, out string? problem)
@@ -86,6 +92,16 @@ public static class WallCorrection
                 return null;
             }
 
+            if (e.Build is { Count: > 0 } layers)
+            {
+                problem = Build.Problem(layers)
+                    ?? (Math.Abs(layers.Sum(l => l.ThicknessMeters!.Value) - t) > BuildTolerance ? "A wall's layers must add up to its thickness." : null);
+                if (problem is not null)
+                {
+                    return null;
+                }
+            }
+
             // The openings along the wall, as distances from its start, in order and apart.
             var (ux, uy) = ((end.X - start.X) / length, (end.Y - start.Y) / length);
             var gaps = new List<(double From, double To, EditedOpening Opening, JsonObject? Old)>();
@@ -94,6 +110,12 @@ public static class WallCorrection
                 if (o.Kind is not { } kind || !Kinds.Contains(kind) || o.Start is not { } a || o.End is not { } b || !Finite(a) || !Finite(b))
                 {
                     problem = $"Each opening needs a start, an end and a kind ({string.Join(", ", Kinds)}).";
+                    return null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(o.Material) && !Build.IsMaterial(o.Material))
+                {
+                    problem = $"An opening's material is at most {Build.MaxMaterialLength} characters.";
                     return null;
                 }
 
@@ -153,6 +175,15 @@ public static class WallCorrection
                 opening["end"] = Point(to);
                 opening["widthMeters"] = Meters(to - from);
                 opening["wallThicknessMeters"] = Math.Round(t, 4);
+                if (o.Material is { } material)
+                {
+                    opening.Remove("material");
+                    if (material.Trim() is { Length: > 0 } named)
+                    {
+                        opening["material"] = named;
+                    }
+                }
+
                 if (kind != "door")
                 {
                     opening["swing"] = null;
@@ -192,9 +223,16 @@ public static class WallCorrection
                 ["segments"] = segments,
                 ["gaps"] = wallGaps,
             };
-            if (old?["layers"] is JsonArray layers)
+            if (old?["layers"] is JsonArray drawnOn)
             {
-                wall["layers"] = layers.DeepClone();
+                wall["layers"] = drawnOn.DeepClone();
+            }
+
+            // Layers that were not sent stay only while they still add up to the wall.
+            var build = e.Build is { } given ? Build.ToJson(given) : old?["build"]?.DeepClone() as JsonArray;
+            if (build is { Count: > 0 } && Math.Abs(build.Sum(l => l!["thicknessMeters"]!.GetValue<double>()) - t) <= BuildTolerance)
+            {
+                wall["build"] = build;
             }
 
             walls.Add(wall);
