@@ -178,14 +178,14 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
 
     // ---- Floors ----
 
-    public async Task<Guid> AddFloorAsync(Caller caller, Guid id, IFormFile file, string? name, int level, string? scale, int page, CancellationToken ct)
+    public async Task<Guid> AddFloorAsync(Caller caller, Guid id, IFormFile file, string? name, int level, string? scale, int page, double? areaM2, double? widthM, CancellationToken ct)
     {
         await ForEditAsync(caller, id, ct);
         var title = Check.Text(name, "emri i katit", 80);
         // The company's own symbols tell the reading what its drawings mean.
         var symbols = (await catalog.ItemsAsync(caller.CompanyId, ct)).Where(i => i.Symbol.Length > 0 && i.Basis == Basis.Fixture)
             .ToDictionary(i => i.Symbol, i => i.Match.Length > 0 ? i.Match : "other");
-        var plan = await platform.UploadAsync(file, scale, page, symbols, ct);
+        var plan = await platform.UploadAsync(file, scale, page, symbols, ct, areaM2, widthM);
         var floorId = Guid.NewGuid();
         await db.TogetherAsync(
         [

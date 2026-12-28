@@ -92,9 +92,11 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "platform"
 
 var plans = app.MapGroup("/api/v1/plans");
 
-// Upload a plan and queue its reading (scale, walls, openings, rooms). The scale is optional: without it the page's own is used.
+// Upload a plan and queue its reading (scale, walls, openings, rooms). The scale is optional: without it the page's own is used. A picture
+// (JPEG or PNG) needs its total area or its width instead, and is drawn at a scale of its own.
 plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string? scale, [Microsoft.AspNetCore.Mvc.FromForm] int? page,
     [Microsoft.AspNetCore.Mvc.FromForm] string? symbols,
+    [Microsoft.AspNetCore.Mvc.FromForm] double? areaM2, [Microsoft.AspNetCore.Mvc.FromForm] double? widthM,
     DocumentsClient documents, PlanJobStore jobs, CancellationToken ct) =>
 {
     Scale? given = null;
@@ -126,7 +128,7 @@ plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] st
     try
     {
         await using var content = file.OpenReadStream();
-        document = await documents.UploadAsync(content, file.FileName, ct);
+        document = await documents.UploadAsync(content, file.FileName, ct, areaM2, widthM);
     }
     catch (StepFailedException e) when (e.Permanent)
     {
@@ -136,6 +138,11 @@ plans.MapPost("/", async (IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] st
     {
         // The Documents service is down or failed: nothing was queued, the upload can be sent again.
         return Results.Problem($"The plan could not be stored: {e.Message}", statusCode: StatusCodes.Status503ServiceUnavailable, title: "Documents service unavailable");
+    }
+
+    if (document.ScaleRatio is { } ratio && Scale.TryParse($"1:{ratio}", out var drawnAt))
+    {
+        given = drawnAt;
     }
 
     var pageNumber = page ?? 1;

@@ -20,6 +20,9 @@ public sealed class FakeEngine : HttpMessageHandler
     /// <summary>The symbols each upload carried.</summary>
     public List<string> Uploads { get; } = [];
 
+    /// <summary>Why the Platform refuses uploads, or null when it takes them.</summary>
+    public string? Refusal { get; set; }
+
     /// <summary>What an architect did to a plan before the company reads it.</summary>
     public Action<JsonObject>? Edit { get; set; }
 
@@ -39,6 +42,11 @@ public sealed class FakeEngine : HttpMessageHandler
         if (request.Method == HttpMethod.Post && path == "/api/v1/plans")
         {
             Uploads.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            if (Refusal is not null)
+            {
+                return new HttpResponseMessage(HttpStatusCode.UnprocessableEntity) { Content = new StringContent(new JsonObject { ["detail"] = Refusal }.ToJsonString(), new MediaTypeHeaderValue("application/problem+json")) };
+            }
+
             var plan = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Data", "floor.plan.json"), cancellationToken))!.AsObject();
             var id = Guid.NewGuid();
             plan["id"] = id;
@@ -129,6 +137,13 @@ public sealed class User(HttpClient http)
         using var response = await http.PostAsync(new Uri($"api/v1/projects/{project}/floors", UriKind.Relative), form);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<JsonNode>())!["id"]!.GetValue<Guid>();
+    }
+
+    /// <summary>Adds a floor from a picture of its plan.</summary>
+    public async Task<HttpResponseMessage> PictureAsync(Guid project, string measure, string value)
+    {
+        using var form = new MultipartFormDataContent { { new ByteArrayContent([0xFF, 0xD8, 0xFF]), "file", "banesa.jpg" }, { new StringContent("Kati 1"), "name" }, { new StringContent("1"), "level" }, { new StringContent(value), measure } };
+        return await http.PostAsync(new Uri($"api/v1/projects/{project}/floors", UriKind.Relative), form);
     }
 
     public async Task<HttpResponseMessage> UploadAsync(string path, byte[] bytes)

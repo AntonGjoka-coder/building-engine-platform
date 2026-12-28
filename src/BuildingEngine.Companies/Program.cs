@@ -162,8 +162,8 @@ one.MapPut("", (Guid id, ProjectRequest r, HttpContext c, Projects projects, Can
 one.MapPost("/stage", (Guid id, StageRequest r, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.MoveAsync(Me(c), id, r, ct)));
 one.MapPut("/members/{userId:guid}", (Guid id, Guid userId, MemberRequest r, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.SetMemberAsync(Me(c), id, userId, r, ct)));
 one.MapDelete("/members/{userId:guid}", (Guid id, Guid userId, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.RemoveMemberAsync(Me(c), id, userId, ct)));
-one.MapPost("/floors", async (Guid id, IFormFile file, [FromForm] string? name, [FromForm] int level, [FromForm] string? scale, [FromForm] int? page, HttpContext c, Projects projects, CancellationToken ct) =>
-    new { id = await projects.AddFloorAsync(Me(c), id, file, name, level, scale, page ?? 1, ct) }).DisableAntiforgery();
+one.MapPost("/floors", async (Guid id, IFormFile file, [FromForm] string? name, [FromForm] int level, [FromForm] string? scale, [FromForm] int? page, [FromForm] double? areaM2, [FromForm] double? widthM, HttpContext c, Projects projects, CancellationToken ct) =>
+    new { id = await projects.AddFloorAsync(Me(c), id, file, name, level, scale, page ?? 1, areaM2, widthM, ct) }).DisableAntiforgery();
 one.MapPost("/floors/{floorId:guid}/copies", (Guid id, Guid floorId, FloorRequest r, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.CopyFloorAsync(Me(c), id, floorId, r, ct)));
 one.MapPut("/floors/{floorId:guid}", (Guid id, Guid floorId, FloorRequest r, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.ChangeFloorAsync(Me(c), id, floorId, r, ct)));
 one.MapDelete("/floors/{floorId:guid}", (Guid id, Guid floorId, HttpContext c, Projects projects, CancellationToken ct) => Done(projects.RemoveFloorAsync(Me(c), id, floorId, ct)));

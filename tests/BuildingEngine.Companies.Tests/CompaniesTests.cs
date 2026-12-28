@@ -42,6 +42,24 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
     }
 
     [Fact]
+    public async Task A_floor_from_a_picture_sends_its_measure_and_says_in_albanian_why_one_is_refused()
+    {
+        var owner = await Service.CompanyAsync("Fotoja");
+        var project = await owner.ProjectAsync();
+
+        using var taken = await owner.PictureAsync(project, "areaM2", "89.992");
+        Assert.True(taken.IsSuccessStatusCode);
+        Assert.Contains("areaM2", engine.Uploads[^1], StringComparison.Ordinal);
+        Assert.Contains("89.992", engine.Uploads[^1], StringComparison.Ordinal);
+
+        engine.Refusal = "No walls were found in the picture.";
+        using var refused = await owner.PictureAsync(project, "widthM", "11.9");
+        Assert.False(refused.IsSuccessStatusCode);
+        Assert.Contains("nuk u gjetën mure", JsonNode.Parse(await refused.Content.ReadAsStringAsync())!["detail"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("widthM", engine.Uploads[^1], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_company_from_before_gets_the_new_fixtures_once_and_keeps_its_own_symbols()
     {
         var owner = await Service.CompanyAsync("E hershme");

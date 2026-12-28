@@ -52,6 +52,11 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
 
         public bool DocumentsDown { get; set; }
 
+        /// <summary>The scale Documents drew a picture at, and the form it was sent.</summary>
+        public int? DrawnAt { get; set; }
+
+        public string UploadedForm { get; private set; } = "";
+
         public List<string> Calls { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -68,8 +73,9 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
             }
             if (path == "/api/v1/documents")
             {
+                UploadedForm = await request.Content!.ReadAsStringAsync(cancellationToken);
                 return Json(Upload, Upload == HttpStatusCode.Created
-                    ? new { id = DocumentId, fileName = "first-name.pdf", sha256 = "ab", pageCount = PageCount, duplicate = false }
+                    ? new { id = DocumentId, fileName = "first-name.pdf", sha256 = "ab", pageCount = PageCount, duplicate = false, scaleRatio = DrawnAt }
                     : new { title = "Document rejected", detail = "The file is not a PDF." });
             }
 
@@ -327,6 +333,26 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         var failed = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{id}");
         Assert.Equal("failed", failed!["status"]!.GetValue<string>());
         Assert.Equal(2, failed["attempts"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task A_picture_is_sent_with_its_measure_and_read_at_the_scale_it_was_drawn_at()
+    {
+        var steps = new FakeSteps { DrawnAt = 100, PageScale = null };
+        await using var platform = Platform(steps);
+        using var client = platform.CreateClient();
+        using var form = new MultipartFormDataContent { { new ByteArrayContent([0xFF, 0xD8, 0xFF]), "file", "flat.jpg" }, { new StringContent("89.992"), "areaM2" } };
+
+        var response = await client.PostAsync("/api/v1/plans", form);
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var queued = await response.Content.ReadFromJsonAsync<JsonObject>();
+        Assert.Equal("1:100", queued!["scale"]!.GetValue<string>());
+        Assert.Contains("89.992", steps.UploadedForm, StringComparison.Ordinal);
+        Assert.DoesNotContain("widthM", steps.UploadedForm, StringComparison.Ordinal);
+        Assert.True(await platform.Services.GetRequiredService<PlanJobWorker>().RunOneAsync(CancellationToken.None));
+        var plan = await client.GetFromJsonAsync<JsonObject>($"/api/v1/plans/{queued["id"]}");
+        Assert.Equal("succeeded", plan!["status"]!.GetValue<string>());
     }
 
     [Fact]

@@ -8,6 +8,9 @@ and an opening's `material` go with `PUT /api/v1/plans/{id}/walls`; each room's 
 `PUT /api/v1/plans/{id}/room-builds`, answered as `roomBuilds`. Later edits keep them; a new scale reads the plan from the
 start and drops them with the other edits.
 
+A plan can also be a picture (JPEG or PNG): `POST /api/v1/plans` then takes `areaM2` or `widthM` instead of `scale`, and the
+Documents service traces its walls and draws them at 1:100.
+
 ## Companies service
 
 `src/BuildingEngine.Companies` is the business side: construction companies with their users and roles, projects, price

@@ -32,16 +32,25 @@ public sealed class StepFailedException(string message, bool permanent, Exceptio
     public bool Permanent { get; } = permanent;
 }
 
-public sealed record UploadedDocument(Guid Id, string FileName, string Sha256, int PageCount, bool Duplicate);
+/// <param name="ScaleRatio">The N of the 1:N a page made from a picture is drawn at; null for a PDF.</param>
+public sealed record UploadedDocument(Guid Id, string FileName, string Sha256, int PageCount, bool Duplicate, int? ScaleRatio = null);
 
 /// <summary>The Documents service: stores uploads and serves their pages as vector-page v1.</summary>
 public sealed class DocumentsClient(HttpClient http)
 {
-    public async Task<UploadedDocument> UploadAsync(Stream content, string fileName, CancellationToken ct)
+    public async Task<UploadedDocument> UploadAsync(Stream content, string fileName, CancellationToken ct, double? areaM2 = null, double? widthM = null)
     {
         using var file = new StreamContent(content);
-        file.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         using var form = new MultipartFormDataContent { { file, "file", fileName } };
+        foreach (var (name, value) in new[] { ("areaM2", areaM2), ("widthM", widthM) })
+        {
+            if (value is { } given)
+            {
+                form.Add(new StringContent(given.ToString(System.Globalization.CultureInfo.InvariantCulture)), name);
+            }
+        }
+
         using var response = await http.PostAsync(new Uri("api/v1/documents", UriKind.Relative), form, ct);
         await StepClient.EnsureSuccessAsync(response, "documents", ct);
         return (await response.Content.ReadFromJsonAsync<UploadedDocument>(StepClient.Json, ct))!;
