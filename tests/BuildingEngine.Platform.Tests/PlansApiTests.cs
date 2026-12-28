@@ -587,7 +587,7 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         {
             fixtures = Edit(
                 new { id = 1, type = "bidet", position = new { x = 10, y = 20 } },
-                new { id = 2, type = "fridge", position = new { x = 55, y = 25 }, facing = -90 },
+                new { id = 2, type = "fridge", position = new { x = 55, y = 25 }, facing = -90, objectId = "frigo-1" },
                 new { type = "light", position = new { x = 70, y = 70 }, roomId = 1 }),
         });
         Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
@@ -600,6 +600,7 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         var bidet = fixtures[0]!;
         Assert.Equal(("bidet", "architect", false, 0.4), (bidet["type"]!.GetValue<string>(), bidet["source"]!.GetValue<string>(), bidet["needsReview"]!.GetValue<bool>(), bidet["height"]!.GetValue<double>()));
         Assert.Equal((55.0, 270.0, "architect"), (fixtures[1]!["position"]!["x"]!.GetValue<double>(), fixtures[1]!["facing"]!.GetValue<double>(), fixtures[1]!["source"]!.GetValue<string>()));
+        Assert.Equal("frigo-1", fixtures[1]!["objectId"]!.GetValue<string>());
         Assert.Equal(("light", "ceiling", 0.3, 1), (fixtures[2]!["type"]!.GetValue<string>(), fixtures[2]!["mount"]!.GetValue<string>(), fixtures[2]!["width"]!.GetValue<double>(), fixtures[2]!["roomId"]!.GetValue<int>()));
         Assert.Equal(3, plan["model"]!["floors"]![0]!["fixtures"]!["fixtures"]!.AsArray().Count);
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Npgsql;
 
 namespace BuildingEngine.Companies;
@@ -8,9 +9,16 @@ namespace BuildingEngine.Companies;
 /// of rebar on a m²), null until someone gives it. <paramref name="Symbol"/> is the code the plans draw it with.
 /// It is bought in whole packs of <paramref name="Pack"/> units; <paramref name="Work"/> is done, not bought.
 /// </summary>
-public sealed record Item(Guid Id, string Category, string Name, string Symbol, string Unit, decimal? Price, decimal Waste, string Basis, string Match, decimal? Norm, bool Active, string Supplier, decimal? Pack, bool Work);
+public sealed record Item(Guid Id, string Category, string Name, string Symbol, string Unit, decimal? Price, decimal Waste, string Basis, string Match, decimal? Norm, bool Active, string Supplier, decimal? Pack, bool Work, Shape? Shape = null, string? Model = null);
 
-public sealed record ItemRequest(string? Category, string? Name, string? Symbol, string? Unit, decimal? Price, decimal Waste, string? Basis, string? Match, decimal? Norm, bool Active, string? Supplier = null, decimal? Pack = null, bool Work = false);
+/// <summary>
+/// What makes an item an object of the company's own, to put on plans: its size in metres, how high its bottom is and
+/// what it is fixed to. It is drawn, on the plan and in 3D, as the fixture type it matches, unless it has a 3D model of
+/// its own (<see cref="Item.Model"/>, the version of the file), turned by quarters of a circle until its front is at the front.
+/// </summary>
+public sealed record Shape(double Width, double Depth, double Height, double Elevation, string Mount, int Turn = 0);
+
+public sealed record ItemRequest(string? Category, string? Name, string? Symbol, string? Unit, decimal? Price, decimal Waste, string? Basis, string? Match, decimal? Norm, bool Active, string? Supplier = null, decimal? Pack = null, bool Work = false, Shape? Shape = null);
 
 /// <summary>What an item's quantity is counted from.</summary>
 public static class Basis
@@ -38,7 +46,7 @@ public static class Basis
 /// <summary>The company's price list. Its symbols teach the reading which drawing is which item.</summary>
 public sealed class Catalog(Db db)
 {
-    private const string Columns = "id, category, name, symbol, unit, price, waste, basis, match, norm, active, supplier, pack, work";
+    private const string Columns = "id, category, name, symbol, unit, price, waste, basis, match, norm, active, supplier, pack, work, shape, (SELECT version FROM catalog_models m WHERE m.item_id = catalog.id)";
 
     public Task<List<Item>> ItemsAsync(Guid companyId, CancellationToken ct) =>
         db.ListAsync($"SELECT {Columns} FROM catalog WHERE company_id = $1 ORDER BY position, name", Read, ct, companyId);
@@ -57,15 +65,21 @@ public sealed class Catalog(Db db)
             throw RefusedException.Invalid("Paketimi është më i madh se 0, ose i zbrazët kur blihet me masë.");
         }
 
+        if (request.Shape is { } s && (basis != Basis.Fixture || s.Width is not (>= 0.02 and <= 20) || s.Depth is not (>= 0.02 and <= 20) || s.Height is not (>= 0.01 and <= 10) || s.Elevation is not (>= 0 and <= 10)
+            || s.Turn is not (0 or 90 or 180 or 270) || s.Mount is not ("floor" or "wall" or "ceiling")))
+        {
+            throw RefusedException.Invalid("Masat e objektit janë nga 2 cm deri 20 m, lartësia deri 10 m.");
+        }
+
         var item = new Item(id ?? Guid.NewGuid(), Check.Text(request.Category, "kategoria", 60), Check.Text(request.Name, "emri i elementit"), Check.Optional(request.Symbol, "simboli", 20),
             Check.Text(request.Unit, "njësia", 12), Check.Price(request.Price), request.Waste, basis, Check.Optional(request.Match, "përputhja", 80), request.Norm, request.Active,
-            Check.Optional(request.Supplier, "furnitori", 100), request.Work ? null : request.Pack, request.Work);
-        object?[] values = [item.Id, caller.CompanyId, item.Category, item.Name, item.Symbol, item.Unit, item.Price, item.Waste, item.Basis, item.Match, item.Norm, item.Active, item.Supplier, item.Pack, item.Work];
+            Check.Optional(request.Supplier, "furnitori", 100), request.Work ? null : request.Pack, request.Work, request.Shape);
+        object?[] values = [item.Id, caller.CompanyId, item.Category, item.Name, item.Symbol, item.Unit, item.Price, item.Waste, item.Basis, item.Match, item.Norm, item.Active, item.Supplier, item.Pack, item.Work, item.Shape is { } shape ? new Jsonb(JsonSerializer.Serialize(shape, JsonSerializerOptions.Web)) : null];
         try
         {
             var changed = await db.ExecuteAsync(id is null
-                ? "INSERT INTO catalog (id, company_id, category, name, symbol, unit, price, waste, basis, match, norm, active, supplier, pack, work) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
-                : "UPDATE catalog SET category = $3, name = $4, symbol = $5, unit = $6, price = $7, waste = $8, basis = $9, match = $10, norm = $11, active = $12, supplier = $13, pack = $14, work = $15 WHERE id = $1 AND company_id = $2", ct, values);
+                ? "INSERT INTO catalog (id, company_id, category, name, symbol, unit, price, waste, basis, match, norm, active, supplier, pack, work, shape) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"
+                : "UPDATE catalog SET category = $3, name = $4, symbol = $5, unit = $6, price = $7, waste = $8, basis = $9, match = $10, norm = $11, active = $12, supplier = $13, pack = $14, work = $15, shape = $16 WHERE id = $1 AND company_id = $2", ct, values);
             return changed == 0 ? throw RefusedException.Missing("Elementi") : item;
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
@@ -73,6 +87,43 @@ public sealed class Catalog(Db db)
             throw RefusedException.Conflict($"Simbolin {item.Symbol} e ka një element tjetër.");
         }
     }
+
+    /// <summary>Takes an object of the company's own off the list. Where it stands on plans, what it looks like stays.</summary>
+    public async Task RemoveAsync(Caller caller, Guid id, CancellationToken ct)
+    {
+        caller.Require(Can.EditCatalog);
+        if (await db.ExecuteAsync("DELETE FROM catalog WHERE id = $1 AND company_id = $2 AND shape IS NOT NULL", ct, id, caller.CompanyId) == 0)
+        {
+            throw RefusedException.Missing("Objekti");
+        }
+    }
+
+    /// <summary>The 3D model an object is shown with, in place of the one made from its type; null takes it away.</summary>
+    public async Task SetModelAsync(Caller caller, Guid id, byte[]? glb, CancellationToken ct)
+    {
+        caller.Require(Can.EditCatalog);
+        if ((await db.ListAsync("SELECT 1 FROM catalog WHERE id = $1 AND company_id = $2 AND shape IS NOT NULL", r => r.GetInt32(0), ct, id, caller.CompanyId)).Count == 0)
+        {
+            throw RefusedException.Missing("Objekti");
+        }
+
+        if (glb is null)
+        {
+            await db.ExecuteAsync("DELETE FROM catalog_models WHERE item_id = $1", ct, id);
+            return;
+        }
+
+        if (Glb.Problem(glb) is { } problem)
+        {
+            throw RefusedException.Invalid(problem);
+        }
+
+        var version = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(glb))[..12];
+        await db.ExecuteAsync("INSERT INTO catalog_models (item_id, version, glb) VALUES ($1, $2, $3) ON CONFLICT (item_id) DO UPDATE SET version = $2, glb = $3", ct, id, version, glb);
+    }
+
+    public async Task<byte[]> ModelAsync(Guid id, CancellationToken ct) =>
+        (await db.ListAsync("SELECT glb FROM catalog_models WHERE item_id = $1", r => r.GetFieldValue<byte[]>(0), ct, id)).FirstOrDefault() ?? throw RefusedException.Missing("Modeli");
 
     public async Task<Dictionary<string, Guid>> LessonsAsync(Guid companyId, CancellationToken ct) =>
         (await db.ListAsync("SELECT key, item_id FROM symbol_lessons WHERE company_id = $1", r => (Key: r.GetString(0), Item: r.GetGuid(1)), ct, companyId)).ToDictionary(l => l.Key, l => l.Item);
@@ -101,7 +152,7 @@ public sealed class Catalog(Db db)
     }
 
     private static Item Read(NpgsqlDataReader r) =>
-        new(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.Number(5), r.GetDecimal(6), r.GetString(7), r.GetString(8), r.Number(9), r.GetBoolean(10), r.GetString(11), r.Number(12), r.GetBoolean(13));
+        new(r.GetGuid(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), r.Number(5), r.GetDecimal(6), r.GetString(7), r.GetString(8), r.Number(9), r.GetBoolean(10), r.GetString(11), r.Number(12), r.GetBoolean(13), r.Json<Shape>(14), r.Text(15));
 
     /// <summary>
     /// The list a company starts with: names, symbols and what each is counted from. No prices, and no norms for

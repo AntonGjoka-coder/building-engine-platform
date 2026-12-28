@@ -19,6 +19,9 @@ their project, then passes them on to the Platform, which has no sign-in of its 
   cost is kept as it was when it was approved.
 - A catalog item says what of the building it is counted from (`basis`, `match`) and how much goes on one (`norm`). Prices
   and structural norms are never assumed: what is missing is listed, and the cost cannot be approved without it.
+- An item with a `shape` is an object of the company's own, to put on plans: size, height above the floor, what it is fixed
+  to. It is drawn as the type it matches; `PUT /catalog/{id}/model` gives it a GLB instead (15 MB, one file, uncompressed).
+  Fixtures on plans carry its id as `objectId`, so the cost takes that item and clients see that model.
 - The catalog's symbols (`BOJ`) are sent with each plan, so the reading knows what they stand for. Naming an unknown drawing
   is remembered for the company's later plans.
 - Materials are bought in whole packs (`pack`) from a `supplier`; work is not on the shopping list. On top of them come a

@@ -15,7 +15,7 @@ public sealed record TeamReply(string? Message, decimal? Price, Answer[]? Answer
 public sealed record ChosenPackage(Guid Id, string Name, decimal? Price);
 
 /// <summary>What anyone sees of a company: its published projects, and what they ask about an apartment.</summary>
-public sealed class Storefront(Db db, Projects projects, Packages packages, BuildingClient building)
+public sealed class Storefront(Db db, Projects projects, Packages packages, Catalog catalog, BuildingClient building)
 {
     private const int MaxLayout = 400_000;
 
@@ -105,9 +105,17 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Buil
             home.Listing,
             apartment = Public(home.Apartment, [home.Floor], home.Listing),
             model = home.Part.ToModel(),
+            objects = await ObjectsAsync(company.Id, home.Part, ct),
             inner = InnerWalls(home),
             packages = (await packages.OfferAsync(company.Id, home.Floor, home.Apartment, ct)).Select(p => new { p.Package.Id, p.Package.Name, p.Package.Description, price = home.Listing == "sale" ? p.Price : null }),
         };
+    }
+
+    /// <summary>The company's own objects that stand there, by name and 3D model.</summary>
+    private async Task<object> ObjectsAsync(Guid companyId, Snapshot part, CancellationToken ct)
+    {
+        var ids = part.Fixtures.Select(f => f.ObjectId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return ids.Count == 0 ? Array.Empty<object>() : (await catalog.ItemsAsync(companyId, ct)).Where(i => i.Shape is not null && ids.Contains(i.Id.ToString())).Select(i => new { i.Id, i.Name, i.Symbol, i.Model, i.Shape!.Turn });
     }
 
     /// <summary>The apartment on one page, for a client or for the team that sells it.</summary>

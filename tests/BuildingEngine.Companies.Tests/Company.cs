@@ -20,6 +20,9 @@ public sealed class FakeEngine : HttpMessageHandler
     /// <summary>The symbols each upload carried.</summary>
     public List<string> Uploads { get; } = [];
 
+    /// <summary>What an architect did to a plan before the company reads it.</summary>
+    public Action<JsonObject>? Edit { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var path = request.RequestUri!.AbsolutePath;
@@ -39,6 +42,7 @@ public sealed class FakeEngine : HttpMessageHandler
             var plan = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Data", "floor.plan.json"), cancellationToken))!.AsObject();
             var id = Guid.NewGuid();
             plan["id"] = id;
+            Edit?.Invoke(plan);
             Plans[id] = plan;
             return Json(plan);
         }
@@ -125,6 +129,13 @@ public sealed class User(HttpClient http)
         using var response = await http.PostAsync(new Uri($"api/v1/projects/{project}/floors", UriKind.Relative), form);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<JsonNode>())!["id"]!.GetValue<Guid>();
+    }
+
+    public async Task<HttpResponseMessage> UploadAsync(string path, byte[] bytes)
+    {
+        using var file = new ByteArrayContent(bytes);
+        using var form = new MultipartFormDataContent { { file, "file", "modeli.glb" } };
+        return await http.PutAsync(new Uri($"api/v1/{path}", UriKind.Relative), form);
     }
 
     /// <summary>Confirms every drawing the reading was not sure of or did not know.</summary>

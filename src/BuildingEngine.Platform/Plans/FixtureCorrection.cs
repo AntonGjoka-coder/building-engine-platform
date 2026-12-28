@@ -8,10 +8,11 @@ public sealed record FixturePoint(double X, double Y);
 /// <summary>
 /// One fixture as the editor sends it back, in the page frame of fixture-candidates v1. <see cref="Id"/> is null for a
 /// fixture the architect added. <see cref="Confirmed"/> marks a proposal the architect checked and kept as it is.
-/// Size and heights left out keep the detected ones, or take the type's usual ones when the type changes.
+/// Size, heights and mount left out keep the detected ones, or take the type's usual ones when the type changes.
+/// <see cref="ObjectId"/> is the company's own object it is, which only the company's service knows; left out, it is none.
 /// </summary>
 public sealed record EditedFixture(int? Id, string? Type, FixturePoint? Position, double? Facing, double? Width, double? Depth, double? Height,
-    double? Elevation, int? RoomId, bool? Confirmed);
+    double? Elevation, int? RoomId, bool? Confirmed, string? Mount = null, string? ObjectId = null);
 
 /// <summary>Body of <c>PUT /api/v1/plans/{id}/fixtures</c>: every fixture of the plan as the architect left it.</summary>
 public sealed record SetFixturesRequest(IReadOnlyList<EditedFixture>? Fixtures);
@@ -30,6 +31,8 @@ public static class FixtureCorrection
     public const string NotAFixture = "none";
 
     private static readonly string[] Sizes = ["width", "depth", "height", "elevation"];
+
+    private static readonly string[] Names = ["mount", "objectId"];
 
     public static (JsonElement Fixtures, IReadOnlyList<FixtureTeaching> Lessons)? Apply(JsonElement stored, IReadOnlyList<EditedFixture> edited, JsonElement catalog, out string? problem)
     {
@@ -60,6 +63,12 @@ public static class FixtureCorrection
             if (e.Width is <= 0 or > 20 || e.Depth is <= 0 or > 20 || e.Height is <= 0 or > 10 || e.Elevation is < 0 or > 10 || e.Facing is { } f && !double.IsFinite(f))
             {
                 problem = "Width, depth and height are above 0 m; elevation is 0 m or more.";
+                return null;
+            }
+
+            if (e.Mount is not (null or "floor" or "wall" or "ceiling") || e.ObjectId is { Length: 0 or > 64 })
+            {
+                problem = "A fixture is mounted on the floor, a wall or the ceiling, and its object is named in 1 to 64 characters.";
                 return null;
             }
 
@@ -111,6 +120,8 @@ public static class FixtureCorrection
             fixture["depth"] = e.Depth ?? fixture["depth"]!.GetValue<double>();
             fixture["height"] = e.Height ?? fixture["height"]!.GetValue<double>();
             fixture["elevation"] = e.Elevation ?? fixture["elevation"]!.GetValue<double>();
+            fixture["mount"] = e.Mount ?? fixture["mount"]!.GetValue<string>();
+            fixture["objectId"] = e.ObjectId;
             if (e.RoomId is { } room)
             {
                 fixture["roomId"] = room;
@@ -161,7 +172,8 @@ public static class FixtureCorrection
         var turn = Math.Abs(N(a, "facing") - N(b, "facing")) % 360;
         return Math.Abs(P(a, "x") - P(b, "x")) > 0.01 || Math.Abs(P(a, "y") - P(b, "y")) > 0.01 || Math.Min(turn, 360 - turn) > 0.01
             || Sizes.Any(k => Math.Abs(N(a, k) - N(b, k)) > 1e-4)
-            || a["roomId"]?.GetValue<int>() != b["roomId"]?.GetValue<int>();
+            || a["roomId"]?.GetValue<int>() != b["roomId"]?.GetValue<int>()
+            || Names.Any(k => a[k]?.GetValue<string>() != b[k]?.GetValue<string>());
     }
 
     private static FixtureTeaching? Teach(JsonObject detected, string type) =>

@@ -32,7 +32,7 @@ public sealed record Wall(int Id, Point Start, Point End, double Thickness, doub
     }
 }
 
-public sealed record Fixture(int Id, string? Type, string? Category, int? RoomId, Point Position, double Rotation, double Width, double Depth, double Height, double Elevation, string Mount, string? Label, string? Signature, bool Guessed = false);
+public sealed record Fixture(int Id, string? Type, string? Category, int? RoomId, Point Position, double Rotation, double Width, double Depth, double Height, double Elevation, string Mount, string? Label, string? Signature, bool Guessed = false, string? ObjectId = null);
 
 /// <summary>
 /// What a floor holds, in metres, taken from its plan when the Platform has read it. Kept here, so what was approved
@@ -74,7 +74,8 @@ public sealed record Snapshot(double Height, IReadOnlyList<Room> Rooms, IReadOnl
                 var id = f.GetProperty("id").GetInt32();
                 var (label, signature) = codes.GetValueOrDefault(id);
                 return new Fixture(id, Text(f, "type"), Text(f, "category"), f.GetProperty("roomId") is { ValueKind: JsonValueKind.Number } r ? r.GetInt32() : null, At(f.GetProperty("position")),
-                    Number(f, "rotation"), Number(f, "width"), Number(f, "depth"), Number(f, "height"), Number(f, "elevation"), Text(f, "mount")!, label, signature, f.TryGetProperty("needsReview", out var q) && q.ValueKind == JsonValueKind.True);
+                    Number(f, "rotation"), Number(f, "width"), Number(f, "depth"), Number(f, "height"), Number(f, "elevation"), Text(f, "mount")!, label, signature, f.TryGetProperty("needsReview", out var q) && q.ValueKind == JsonValueKind.True,
+                    f.TryGetProperty("objectId", out _) ? Text(f, "objectId") : null);
             })]);
     }
 
@@ -121,7 +122,7 @@ public sealed record Snapshot(double Height, IReadOnlyList<Room> Rooms, IReadOnl
                 rooms = Rooms.Select(r => new { r.Id, r.Name, r.Type, r.Outline, r.Area, needsReview = false }),
                 fixtures = Fixtures.Select(f => new
                 {
-                    f.Id, f.Type, f.Category, f.RoomId, f.Position, f.Rotation, f.Width, f.Depth, f.Height, f.Elevation, f.Mount, source = "architect", needsReview = false,
+                    f.Id, f.Type, f.Category, f.RoomId, f.Position, f.Rotation, f.Width, f.Depth, f.Height, f.Elevation, f.Mount, source = "architect", needsReview = false, f.ObjectId,
                 }),
             },
         },

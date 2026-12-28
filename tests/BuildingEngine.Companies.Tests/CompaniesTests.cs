@@ -65,6 +65,59 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
         Assert.Equal(("Pisoar", "", null), (urinal["name"]!.GetValue<string>(), urinal["symbol"]!.GetValue<string>(), urinal["price"]?.GetValue<decimal?>()));
     }
 
+    private static byte[] Model(string json)
+    {
+        var text = System.Text.Encoding.UTF8.GetBytes(json.PadRight((json.Length + 3) / 4 * 4));
+        return [.. "glTF"u8, .. BitConverter.GetBytes(2), .. BitConverter.GetBytes(20 + text.Length), .. BitConverter.GetBytes(text.Length), .. "JSON"u8, .. text];
+    }
+
+    [Fact]
+    public async Task A_companys_own_object_is_counted_where_it_stands_and_shown_with_its_model()
+    {
+        var owner = await Service.CompanyAsync("Objektet");
+        object Bar(double width) => new { category = "Mobilje", name = "Banak bari", symbol = "BAR", unit = "copë", price = 700, waste = 0, basis = "fixture", match = "kitchen_counter", norm = 1, active = true,
+            shape = new { width, depth = 0.5, height = 1.1, elevation = 0, mount = "floor" } };
+        await owner.RefusedAsync(HttpMethod.Post, "catalog", Bar(0));
+        var bar = (await owner.PostAsync("catalog", Bar(1.8)))!["id"]!.GetValue<Guid>();
+
+        // Only a whole GLB is taken, from someone who may change the catalog.
+        var at = $"catalog/{bar}/model";
+        foreach (var bad in new[] { "nothing"u8.ToArray(), Model("{}"), Model("""{"meshes":[{}],"images":[{"uri":"https://example.com/a.png"}]}"""), Model("""{"meshes":[{}],"extensionsRequired":["KHR_draco_mesh_compression"]}""") })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await owner.UploadAsync(at, bad)).StatusCode);
+        }
+
+        var good = Model("""{"asset":{"version":"2.0"},"meshes":[{}]}""");
+        Assert.True((await owner.UploadAsync(at, good)).IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await (await Service.CompanyAsync("Tjetër")).UploadAsync(at, good)).StatusCode);
+        Assert.Equal(good, (await Service.Visitor().FileAsync($"public/objects/{bar}/model.glb")).Bytes);
+
+        // One of the plan's fixtures is that object; the others of its type stay what they are.
+        engine.Edit = plan => plan["model"]!["floors"]![0]!["fixtures"]!.AsArray().First(f => f!["type"]?.GetValue<string>() == "kitchen_counter" && f["roomId"] is not null)!["objectId"] = bar.ToString();
+        var project = await owner.PublishedAsync();
+        var seen = await owner.GetAsync($"projects/{project}");
+        var line = Assert.Single(List(seen["cost"]!, "lines"), l => l!["name"]!.GetValue<string>() == "Banak bari")!;
+        Assert.Equal(1, line["quantity"]!.GetValue<decimal>());
+        Assert.Contains(List(seen["cost"]!, "lines"), l => l!["name"]!.GetValue<string>() == "Banak kuzhine");
+
+        var found = 0;
+        foreach (var home in List(seen, "apartments"))
+        {
+            foreach (var o in List(await Service.Visitor().GetAsync($"public/companies/objektet/apartments/{home!["id"]}"), "objects"))
+            {
+                found++;
+                Assert.Equal("Banak bari", o!["name"]!.GetValue<string>());
+                Assert.Equal(12, o["model"]!.GetValue<string>().Length);
+            }
+        }
+
+        Assert.Equal(1, found);
+        await owner.DeleteAsync(at);
+        await owner.DeleteAsync($"catalog/{bar}");
+        var standard = (await owner.GetAsync("catalog"))[0]!["id"];
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.RefusedAsync(HttpMethod.Delete, $"catalog/{standard}")).Status);
+    }
+
     [Fact]
     public async Task One_company_reaches_nothing_of_another()
     {

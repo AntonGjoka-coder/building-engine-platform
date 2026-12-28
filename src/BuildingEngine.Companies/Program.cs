@@ -95,6 +95,13 @@ open.MapGet("/companies/{slug}/apartments/{id:guid}/sheet.pdf", async (string sl
     Results.File(await store.SheetAsync(slug, id, $"{c.Request.Scheme}://{c.Request.Host}{(page is { Length: < 200 } && page.StartsWith('/') ? page : "")}", ct), Pdf, "banesa.pdf"));
 open.MapPost("/companies/{slug}/apartments/{id:guid}/requests", async (string slug, Guid id, ClientRequest request, Storefront store, CancellationToken ct) =>
     Results.Ok(new { token = await store.AskAsync(slug, id, request, ct) })).RequireRateLimiting(Ask);
+// A company's own object in 3D. Its address changes with the file, so it may be kept for good.
+open.MapGet("/objects/{id:guid}/model.glb", async (Guid id, HttpContext c, Catalog catalog, CancellationToken ct) =>
+{
+    var glb = await catalog.ModelAsync(id, ct);
+    c.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+    return Results.File(glb, "model/gltf-binary");
+});
 open.MapGet("/requests/{token}", (string token, Storefront store, CancellationToken ct) => store.FollowAsync(token, ct));
 open.MapPost("/requests/{token}", async (string token, ClientReply reply, Storefront store, CancellationToken ct) =>
 {
@@ -125,6 +132,19 @@ team.MapPut("/team/roles/{id:guid}", (Guid id, RoleRequest r, HttpContext c, Acc
 
 team.MapGet("/catalog", (HttpContext c, Catalog catalog, CancellationToken ct) => catalog.ItemsAsync(Me(c).CompanyId, ct));
 team.MapPost("/catalog", (ItemRequest r, HttpContext c, Catalog catalog, CancellationToken ct) => catalog.SaveAsync(Me(c), null, r, ct));
+team.MapDelete("/catalog/{id:guid}", (Guid id, HttpContext c, Catalog catalog, CancellationToken ct) => Done(catalog.RemoveAsync(Me(c), id, ct)));
+team.MapPut("/catalog/{id:guid}/model", async (Guid id, IFormFile file, HttpContext c, Catalog catalog, CancellationToken ct) =>
+{
+    if (file.Length > Glb.MaxBytes)
+    {
+        throw RefusedException.Invalid($"Modeli është më i madh se {Glb.MaxBytes / 1024 / 1024} MB.");
+    }
+
+    using var memory = new MemoryStream();
+    await file.CopyToAsync(memory, ct);
+    return await Done(catalog.SetModelAsync(Me(c), id, memory.ToArray(), ct));
+}).DisableAntiforgery();
+team.MapDelete("/catalog/{id:guid}/model", (Guid id, HttpContext c, Catalog catalog, CancellationToken ct) => Done(catalog.SetModelAsync(Me(c), id, null, ct)));
 team.MapPut("/catalog/{id:guid}", (Guid id, ItemRequest r, HttpContext c, Catalog catalog, CancellationToken ct) => catalog.SaveAsync(Me(c), id, r, ct));
 
 team.MapGet("/packages", (HttpContext c, Packages packages, CancellationToken ct) => packages.ListAsync(Me(c).CompanyId, ct));

@@ -99,13 +99,18 @@ public static class Costs
         return components;
     }
 
-    /// <summary>Which catalog item a drawing is: as the architect said here, as learned, by its written symbol, else by its type. Only the last can be a guess of the reading.</summary>
+    /// <summary>Which catalog item a drawing is: as the architect said here, as the company's own object put there, as learned, by its written symbol, else by its type. Only the last can be a guess of the reading.</summary>
     internal static (Item? Item, bool Sure) Recognise(Fixture f, IReadOnlyDictionary<string, Guid> chosen, IReadOnlyList<Item> items, IReadOnlyDictionary<string, Guid> lessons)
     {
         Item? ById(Guid id) => items.FirstOrDefault(i => i.Id == id);
         if (chosen.TryGetValue(f.Id.ToString(CultureInfo.InvariantCulture), out var here))
         {
             return (ById(here), true);
+        }
+
+        if (Guid.TryParse(f.ObjectId, out var own) && ById(own) is { } put)
+        {
+            return (put, true);
         }
 
         foreach (var key in Catalog.Keys(f))
@@ -117,7 +122,7 @@ public static class Costs
         }
 
         return f.Label is { Length: > 0 } label && items.FirstOrDefault(i => i.Symbol.Equals(label.Trim(), StringComparison.OrdinalIgnoreCase)) is { } marked ? (marked, true)
-            : (f.Type is { } type ? items.Where(i => i.Basis == Basis.Fixture && i.Match == type).OrderByDescending(i => i.Active).FirstOrDefault() : null, false);
+            : (f.Type is { } type ? items.Where(i => i.Basis == Basis.Fixture && i.Shape is null && i.Match == type).OrderByDescending(i => i.Active).FirstOrDefault() : null, false);
     }
 
     public static Cost Calculate(IReadOnlyList<Floor> floors, IReadOnlyList<Apartment> apartments, IReadOnlyList<Item> items, IReadOnlyDictionary<string, Guid> lessons, IReadOnlyList<Extra> extras, Rates rates)
