@@ -48,7 +48,7 @@ public sealed record Cost(IReadOnlyList<CostLine> Lines, decimal Total, decimal 
 /// <summary>Counts what each floor holds, and prices it with the company's catalog.</summary>
 public static class Costs
 {
-    private sealed record Measure(string Basis, string[] Matches, double Quantity, Guid? ItemId = null);
+    private sealed record Measure(string Basis, string[] Matches, double Quantity, Guid? ItemId = null, string? Option = null);
 
     public static bool IsWet(Room? room) => room?.Type is "bathroom" or "toilet" or "laundry";
 
@@ -64,11 +64,12 @@ public static class Costs
         }
 
         var homes = apartments.Where(a => a.FloorId == floor.Id).SelectMany(a => a.RoomIds.Select(r => (r, a.Id))).ToDictionary(p => p.r, p => (Guid?)p.Id);
+        string Option(string? id) => items.FirstOrDefault(i => i.Is(id))?.Name ?? "";
         Guid? Home(Room? room) => room is null ? null : homes.GetValueOrDefault(room.Id);
         var components = new List<Component>();
         foreach (var r in s.Rooms)
         {
-            components.Add(new Component($"room-{r.Id}", floor.Id, Home(r), Name(r), "room", Name(r), "", r.Area, "m²", null, false, false, null));
+            components.Add(new Component($"room-{r.Id}", floor.Id, Home(r), Name(r), "room", Name(r), string.Join(", ", new[] { Option(r.FloorOption), Option(r.WallOption) }.Where(o => o.Length > 0)), r.Area, "m²", null, false, false, null));
         }
 
         foreach (var w in s.Walls)
@@ -83,7 +84,7 @@ public static class Costs
                 // The entrance door is the apartment's, although a shared corridor is on its other side.
                 var room = Home(left) is not null ? left : Home(right) is not null ? right : left ?? right;
                 components.Add(new Component($"opening-{o.Id}", floor.Id, Home(room), room is null ? null : Name(room), o.Kind, o.Kind == "door" ? "Derë" : "Dritare",
-                    string.Create(Decimals, $"{o.Width:0.00} × {o.Head - o.Sill:0.00} m{(o.Material.Length > 0 ? ", " + o.Material : "")}"), 1, "copë", null, false, false, null));
+                    string.Create(Decimals, $"{o.Width:0.00} × {o.Head - o.Sill:0.00} m{(o.Material.Length > 0 ? ", " + o.Material : "")}{(Option(o.Option) is { Length: > 0 } chosen ? ", " + chosen : "")}"), 1, "copë", null, false, false, null));
             }
         }
 
@@ -99,18 +100,18 @@ public static class Costs
         return components;
     }
 
-    /// <summary>Which catalog item a drawing is: as the architect said here, as the company's own object put there, as learned, by its written symbol, else by its type. Only the last can be a guess of the reading.</summary>
+    /// <summary>Which catalog item a drawing is: as the company's own object or option put there, as the architect said here, as learned, by its written symbol, else by its type. Only the last can be a guess of the reading.</summary>
     internal static (Item? Item, bool Sure) Recognise(Fixture f, IReadOnlyDictionary<string, Guid> chosen, IReadOnlyList<Item> items, IReadOnlyDictionary<string, Guid> lessons)
     {
         Item? ById(Guid id) => items.FirstOrDefault(i => i.Id == id);
+        if (items.FirstOrDefault(i => i.Is(f.ObjectId)) is { } put)
+        {
+            return (put, true);
+        }
+
         if (chosen.TryGetValue(f.Id.ToString(CultureInfo.InvariantCulture), out var here))
         {
             return (ById(here), true);
-        }
-
-        if (Guid.TryParse(f.ObjectId, out var own) && ById(own) is { } put)
-        {
-            return (put, true);
         }
 
         foreach (var key in Catalog.Keys(f))
@@ -122,7 +123,7 @@ public static class Costs
         }
 
         return f.Label is { Length: > 0 } label && items.FirstOrDefault(i => i.Symbol.Equals(label.Trim(), StringComparison.OrdinalIgnoreCase)) is { } marked ? (marked, true)
-            : (f.Type is { } type ? items.Where(i => i.Basis == Basis.Fixture && i.Shape is null && i.Match == type).OrderByDescending(i => i.Active).FirstOrDefault() : null, false);
+            : (f.Type is { } type ? items.Where(i => i.Basis == Basis.Fixture && i.Shape is null && i.Option?.Of is null && i.Match == type).OrderByDescending(i => i.Active).FirstOrDefault() : null, false);
     }
 
     public static Cost Calculate(IReadOnlyList<Floor> floors, IReadOnlyList<Apartment> apartments, IReadOnlyList<Item> items, IReadOnlyDictionary<string, Guid> lessons, IReadOnlyList<Extra> extras, Rates rates)
@@ -132,7 +133,7 @@ public static class Costs
         var missing = new List<string>();
         foreach (var item in items.Where(i => i.Active))
         {
-            var measured = Counted(item, measures);
+            var measured = Counted(item, measures, items);
             var extra = extras.Where(e => e.ItemId == item.Id).Sum(e => e.Quantity);
             if (measured == 0 && extra == 0)
             {
@@ -192,7 +193,7 @@ public static class Costs
                 return null;
             }
 
-            var measured = Counted(from, measures);
+            var measured = Counted(from, measures, items);
             if (measured == 0)
             {
                 continue;
@@ -211,11 +212,16 @@ public static class Costs
         static decimal? Each(Item i) => i.Price * i.Norm * (1 + (i.Waste / 100));
     }
 
-    /// <summary>How much of the building an item is counted from.</summary>
-    private static decimal Counted(Item item, List<Measure> measures)
+    /// <summary>
+    /// How much of the building an item is counted from. An option is counted only where it was chosen, and there the
+    /// item it stands in for is not; one no longer in the cost leaves the standard in its place.
+    /// </summary>
+    private static decimal Counted(Item item, List<Measure> measures, IReadOnlyList<Item> items)
     {
+        var instead = items.Where(i => i.Active && i.Option?.Of == item.Id).ToList();
         var counted = measures.Where(m => item.Basis == Basis.Fixture ? m.ItemId == item.Id
-            : m.Basis == item.Basis && (item.Match.Length == 0 || m.Matches.Contains(item.Match, StringComparer.OrdinalIgnoreCase))).Sum(m => m.Quantity);
+            : m.Basis == item.Basis && (item.Match.Length == 0 || m.Matches.Contains(item.Match, StringComparer.OrdinalIgnoreCase))
+                && (item.Option?.Of is null ? !instead.Exists(i => i.Is(m.Option)) : item.Is(m.Option))).Sum(m => m.Quantity);
         // A drawing taught to be this item counts too, whatever else the item is counted from.
         if (item.Basis != Basis.Fixture)
         {
@@ -235,7 +241,7 @@ public static class Costs
         yield return new Measure(Basis.GrossArea, [], s.Rooms.Sum(r => r.Area) + s.Walls.Sum(w => w.Length * w.Thickness));
         foreach (var r in s.Rooms)
         {
-            yield return new Measure(Basis.FloorArea, Of(r), r.Area);
+            yield return new Measure(Basis.FloorArea, Of(r), r.Area, Option: r.FloorOption);
             yield return new Measure(Basis.CeilingArea, Of(r), r.Area);
             foreach (var layer in r.Floor.Concat(r.Ceiling))
             {
@@ -262,16 +268,16 @@ public static class Costs
                 var (left, right) = w.Beside(s.Rooms, place);
                 foreach (var room in new[] { left, right }.OfType<Room>())
                 {
-                    yield return new Measure(Basis.WallFinish, Of(room), w.NetArea / places.Count);
+                    yield return new Measure(Basis.WallFinish, Of(room), w.NetArea / places.Count, Option: room.WallOption);
                 }
             }
 
             foreach (var o in w.Openings.Where(o => o.Kind is "door" or "window"))
             {
-                yield return new Measure(o.Kind == "door" ? Basis.Door : Basis.Window, [o.Material], 1);
+                yield return new Measure(o.Kind == "door" ? Basis.Door : Basis.Window, [o.Material], 1, Option: o.Option);
                 if (o.Kind == "window")
                 {
-                    yield return new Measure(Basis.WindowArea, [o.Material], o.Width * (o.Head - o.Sill));
+                    yield return new Measure(Basis.WindowArea, [o.Material], o.Width * (o.Head - o.Sill), Option: o.Option);
                 }
             }
         }

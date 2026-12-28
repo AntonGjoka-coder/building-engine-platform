@@ -756,13 +756,19 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
 
         // The floor changes nothing on the model: nothing is read again.
         var calls = steps.Calls.Count;
-        Assert.Equal(HttpStatusCode.OK, (await Rooms(new[] { new { roomId = 1, floor } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Rooms(new[] { new { roomId = 1, floor, floorOption = new string('x', 65) } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Rooms(new[] { new { roomId = 1, floor, floorOption = "laminat-1" } })).StatusCode);
         Assert.False(await worker.RunOneAsync(CancellationToken.None));
         Assert.Equal(calls, steps.Calls.Count);
 
         var build = new[] { new { material = "Suva", thicknessMeters = 0.015 }, new { material = "Tulla", thicknessMeters = 0.15 }, new { material = "Suva", thicknessMeters = 0.015 } };
-        Assert.Equal(HttpStatusCode.OK, (await Walls(new { id = 1, start, end, build, openings = new[] { new { id = 1, kind = "door", start = from, end = to, material = "Dru" } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Walls(new { id = 1, start, end, build, openings = new[] { new { id = 1, kind = "door", start = from, end = to, material = "Dru", sill = 0.1, head = 2.25, option = "dera-1" } }, heightMeters = 3.1 })).StatusCode);
         await worker.RunOneAsync(CancellationToken.None);
+
+        // A sill without a head, or above it, and a wall higher than any storey are refused.
+        Assert.Equal(HttpStatusCode.BadRequest, (await Walls(new { id = 1, start, end, openings = new[] { new { id = 1, kind = "door", start = from, end = to, sill = 1.0 } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Walls(new { id = 1, start, end, openings = new[] { new { id = 1, kind = "door", start = from, end = to, sill = 1.0, head = 1.05 } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Walls(new { id = 1, start, end, heightMeters = 12 })).StatusCode);
 
         // Another edit that says nothing of them keeps them, and the floor finds its room though it is numbered again.
         steps.CannedRooms = [Room(1, 0, 40), Room(2, 40, 100)];
@@ -771,15 +777,19 @@ public sealed class PlansApiTests(TestDatabase database) : IClassFixture<TestDat
         var plan = await Read();
         Assert.Equal(["Suva", "Tulla", "Suva"], plan["walls"]!["walls"]![0]!["build"]!.AsArray().Select(l => l!["material"]!.GetValue<string>()));
         Assert.Equal("Dru", plan["openings"]!["openings"]![0]!["material"]!.GetValue<string>());
+        var door = plan["openings"]!["openings"]![0]!;
+        Assert.Equal((0.1, 2.25, "dera-1", 3.1), (door["sill"]!.GetValue<double>(), door["head"]!.GetValue<double>(), door["option"]!.GetValue<string>(), plan["walls"]!["walls"]![0]!["heightMeters"]!.GetValue<double>()));
         var room = Assert.Single(plan["roomBuilds"]!.AsArray())!;
+        Assert.Equal(("laminat-1", null), (room["floorOption"]!.GetValue<string>(), room["wallOption"]?.GetValue<string>()));
         Assert.Equal((2, 2, 0), (room["roomId"]!.GetValue<int>(), room["floor"]!.AsArray().Count, room["ceiling"]!.AsArray().Count));
 
         // A thickness the layers no longer add up to takes them away; an empty material takes the door's away.
-        Assert.Equal(HttpStatusCode.OK, (await Walls(new { id = 1, start, end, thicknessMeters = 0.25, openings = new[] { new { id = 1, kind = "door", start = from, end = to, material = "" } } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Walls(new { id = 1, start, end, thicknessMeters = 0.25, openings = new[] { new { id = 1, kind = "window", start = from, end = to, material = "", option = "" } } })).StatusCode);
         await worker.RunOneAsync(CancellationToken.None);
         plan = await Read();
         Assert.Null(plan["walls"]!["walls"]![0]!["build"]);
-        Assert.Null(plan["openings"]!["openings"]![0]!["material"]);
+        // A door made a window forgets the door's height.
+        Assert.All(new[] { "material", "option", "sill", "head" }, name => Assert.Null(plan["openings"]!["openings"]![0]![name]));
     }
 
     /// <summary>Run by <see cref="WallEditTests"/> on a database of its own: the lessons it leaves would reach the other tests' plans.</summary>

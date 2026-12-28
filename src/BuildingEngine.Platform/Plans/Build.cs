@@ -6,8 +6,11 @@ namespace BuildingEngine.Platform.Plans;
 /// <summary>One layer of a wall, a floor or a ceiling: what it is made of, in the builder's words, and how thick it is.</summary>
 public sealed record BuildLayer(string? Material, double? ThicknessMeters);
 
-/// <summary>What a room's floor and ceiling are built of, each from the top down.</summary>
-public sealed record EditedRoomBuild(int RoomId, IReadOnlyList<BuildLayer>? Floor, IReadOnlyList<BuildLayer>? Ceiling);
+/// <summary>
+/// What a room's floor and ceiling are built of, each from the top down, and the company's catalog items chosen to finish
+/// its floor and its walls, which only the company's service knows.
+/// </summary>
+public sealed record EditedRoomBuild(int RoomId, IReadOnlyList<BuildLayer>? Floor, IReadOnlyList<BuildLayer>? Ceiling, string? FloorOption = null, string? WallOption = null);
 
 /// <summary>Body of <c>PUT /api/v1/plans/{id}/room-builds</c>: every room whose floor or ceiling the builder described.</summary>
 public sealed record SetRoomBuildsRequest(IReadOnlyList<EditedRoomBuild>? Rooms);
@@ -21,6 +24,7 @@ public static class Build
 {
     public const int MaxLayers = 12;
     public const int MaxMaterialLength = 80;
+    public const int MaxOptionLength = 64;
     private const double MaxThickness = 2.0;
 
     /// <summary>What is wrong with the layers, or null when they can be kept.</summary>
@@ -38,7 +42,7 @@ public static class Build
     public static JsonArray ToJson(IReadOnlyList<BuildLayer> layers) =>
         new([.. layers.Select(l => new JsonObject { ["material"] = l.Material!.Trim(), ["thicknessMeters"] = Math.Round(l.ThicknessMeters!.Value, 4) })]);
 
-    /// <summary>The rooms' layers as they are stored: <c>[{ x, y, floor, ceiling }]</c>, at a point inside each room.</summary>
+    /// <summary>The rooms' layers as they are stored: <c>[{ x, y, floor, ceiling, floorOption, wallOption }]</c>, at a point inside each room.</summary>
     public static JsonElement? Store(JsonElement rooms, IReadOnlyList<EditedRoomBuild> edited, out string? problem)
     {
         ArgumentNullException.ThrowIfNull(edited);
@@ -61,9 +65,16 @@ public static class Build
                 return null;
             }
 
-            if (floor.Count + ceiling.Count > 0)
+            if (e.FloorOption is { Length: > MaxOptionLength } || e.WallOption is { Length: > MaxOptionLength })
             {
-                stored.Add(new JsonObject { ["x"] = at.X, ["y"] = at.Y, ["floor"] = ToJson(floor), ["ceiling"] = ToJson(ceiling) });
+                problem = $"A room's options are named in at most {MaxOptionLength} characters.";
+                return null;
+            }
+
+            var (floorOption, wallOption) = (Chosen(e.FloorOption), Chosen(e.WallOption));
+            if (floor.Count + ceiling.Count > 0 || floorOption is not null || wallOption is not null)
+            {
+                stored.Add(new JsonObject { ["x"] = at.X, ["y"] = at.Y, ["floor"] = ToJson(floor), ["ceiling"] = ToJson(ceiling), ["floorOption"] = floorOption, ["wallOption"] = wallOption });
             }
         }
 
@@ -71,7 +82,7 @@ public static class Build
     }
 
     /// <summary>
-    /// The stored layers by the rooms as they are numbered now: <c>[{ roomId, floor, ceiling }]</c>. Where a wall was
+    /// The stored layers by the rooms as they are numbered now: <c>[{ roomId, floor, ceiling, floorOption, wallOption }]</c>. Where a wall was
     /// taken out and two rooms became one, the first one's layers are shown. Null until the rooms are read.
     /// </summary>
     public static JsonElement? ByRoom(JsonElement? stored, JsonElement? rooms)
@@ -87,10 +98,15 @@ public static class Build
         {
             if (ArchitectWork.RoomAt(r, b.GetProperty("x").GetDouble(), b.GetProperty("y").GetDouble()) is { } id && seen.Add(id))
             {
-                shown.Add(new JsonObject { ["roomId"] = id, ["floor"] = JsonNode.Parse(b.GetProperty("floor").GetRawText()), ["ceiling"] = JsonNode.Parse(b.GetProperty("ceiling").GetRawText()) });
+                shown.Add(new JsonObject { ["roomId"] = id, ["floor"] = JsonNode.Parse(b.GetProperty("floor").GetRawText()), ["ceiling"] = JsonNode.Parse(b.GetProperty("ceiling").GetRawText()), ["floorOption"] = Option(b, "floorOption"), ["wallOption"] = Option(b, "wallOption") });
             }
         }
 
         return JsonSerializer.SerializeToElement(shown);
     }
+
+    private static string? Chosen(string? option) => string.IsNullOrWhiteSpace(option) ? null : option.Trim();
+
+    /// <summary>Rooms stored before there were options have none.</summary>
+    private static string? Option(JsonElement stored, string name) => stored.TryGetProperty(name, out var o) && o.ValueKind == JsonValueKind.String ? o.GetString() : null;
 }

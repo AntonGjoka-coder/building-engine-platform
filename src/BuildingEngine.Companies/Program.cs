@@ -152,6 +152,7 @@ own.MapDelete("/{id:guid}/photos/{photoId:guid}", (Guid id, Guid photoId, HttpCo
 
 team.MapGet("/catalog", (HttpContext c, Catalog catalog, CancellationToken ct) => catalog.ItemsAsync(Me(c).CompanyId, ct));
 team.MapPost("/catalog", (ItemRequest r, HttpContext c, Catalog catalog, CancellationToken ct) => catalog.SaveAsync(Me(c), null, r, ct));
+team.MapPost("/catalog/options", (HttpContext c, Catalog catalog, CancellationToken ct) => Done(catalog.UsualOptionsAsync(Me(c), ct)));
 team.MapDelete("/catalog/{id:guid}", (Guid id, HttpContext c, Catalog catalog, CancellationToken ct) => Done(catalog.RemoveAsync(Me(c), id, ct)));
 team.MapPut("/catalog/{id:guid}/model", async (Guid id, IFormFile file, HttpContext c, Catalog catalog, CancellationToken ct) =>
 {

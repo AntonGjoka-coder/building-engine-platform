@@ -9,16 +9,20 @@ public sealed record WallPoint(double X, double Y);
 /// An opening as the editor sends it back: its jambs in the page frame (projected onto its wall), its kind, and the
 /// detected opening's id when it is one. <see cref="Confirmed"/> marks a detected opening the architect checked.
 /// <see cref="Material"/> is what it is made of: left out it stays as it was, empty takes it away.
+/// <see cref="Sill"/> and <see cref="Head"/> are how high above the floor it begins and ends, in metres: left out they
+/// stay as they were given, or as the plan and the usual heights say. <see cref="Option"/> is the company's catalog item
+/// chosen for it, which only the company's service knows; it is left out and taken away as the material is.
 /// </summary>
-public sealed record EditedOpening(int? Id, string? Kind, WallPoint? Start, WallPoint? End, bool? Confirmed, string? Material = null);
+public sealed record EditedOpening(int? Id, string? Kind, WallPoint? Start, WallPoint? End, bool? Confirmed, string? Material = null, double? Sill = null, double? Head = null, string? Option = null);
 
 /// <summary>
 /// A wall as the editor sends it back, in the page frame of wall-candidates v1 (points). <see cref="Id"/> is the
 /// detected wall's id, or null for a wall the architect drew. A thickness left out keeps the detected one.
 /// <see cref="Build"/> is its layers from the left face (looking from start to end) to the right, which add up to its
-/// thickness: left out they stay as they were, empty takes them away.
+/// thickness: left out they stay as they were, empty takes them away. <see cref="HeightMeters"/> left out stays as it was
+/// given, or is the storey's.
 /// </summary>
-public sealed record EditedWall(int? Id, WallPoint? Start, WallPoint? End, double? ThicknessMeters, IReadOnlyList<EditedOpening>? Openings, IReadOnlyList<BuildLayer>? Build = null);
+public sealed record EditedWall(int? Id, WallPoint? Start, WallPoint? End, double? ThicknessMeters, IReadOnlyList<EditedOpening>? Openings, IReadOnlyList<BuildLayer>? Build = null, double? HeightMeters = null);
 
 /// <summary>Body of <c>PUT /api/v1/plans/{id}/walls</c>: every wall of the plan, with its openings, as the architect left it.</summary>
 public sealed record SetWallsRequest(IReadOnlyList<EditedWall>? Walls);
@@ -42,6 +46,11 @@ public static class WallCorrection
 
     private const double MinThickness = 0.02;
     private const double MaxThickness = 2.0;
+    private const double MinHeight = 0.2;
+    private const double MaxHeight = 10;
+
+    /// <summary>The lowest an opening may be, between its sill and its head.</summary>
+    private const double MinOpeningHeight = 0.1;
 
     /// <summary>How far a wall's layers may be from its thickness: rounding, no more.</summary>
     private const double BuildTolerance = 0.0015;
@@ -92,6 +101,12 @@ public static class WallCorrection
                 return null;
             }
 
+            if (e.HeightMeters is { } h && !(h >= MinHeight && h <= MaxHeight))
+            {
+                problem = $"A wall is from {MinHeight} m to {MaxHeight} m high.";
+                return null;
+            }
+
             if (e.Build is { Count: > 0 } layers)
             {
                 problem = Build.Problem(layers)
@@ -116,6 +131,18 @@ public static class WallCorrection
                 if (!string.IsNullOrWhiteSpace(o.Material) && !Build.IsMaterial(o.Material))
                 {
                     problem = $"An opening's material is at most {Build.MaxMaterialLength} characters.";
+                    return null;
+                }
+
+                if (o.Option is { Length: > Build.MaxOptionLength })
+                {
+                    problem = $"An opening's option is named in at most {Build.MaxOptionLength} characters.";
+                    return null;
+                }
+
+                if ((o.Sill is null) != (o.Head is null) || (o.Sill is { } low && !(low >= 0 && o.Head - low >= MinOpeningHeight && o.Head <= MaxHeight)))
+                {
+                    problem = $"An opening's sill and head are given together, the head at least {MinOpeningHeight} m above the sill.";
                     return null;
                 }
 
@@ -175,13 +202,18 @@ public static class WallCorrection
                 opening["end"] = Point(to);
                 opening["widthMeters"] = Meters(to - from);
                 opening["wallThicknessMeters"] = Math.Round(t, 4);
-                if (o.Material is { } material)
+                Name(opening, "material", o.Material);
+                Name(opening, "option", o.Option);
+                if (o.Sill is { } sill && o.Head is { } head)
                 {
-                    opening.Remove("material");
-                    if (material.Trim() is { Length: > 0 } named)
-                    {
-                        opening["material"] = named;
-                    }
+                    opening["sill"] = Math.Round(sill, 4);
+                    opening["head"] = Math.Round(head, 4);
+                }
+                else if (oldKind is not null && kind != oldKind)
+                {
+                    // A door made a window is as high as windows usually are.
+                    opening.Remove("sill");
+                    opening.Remove("head");
                 }
 
                 if (kind != "door")
@@ -228,6 +260,11 @@ public static class WallCorrection
                 wall["layers"] = drawnOn.DeepClone();
             }
 
+            if ((e.HeightMeters ?? old?["heightMeters"]?.GetValue<double>()) is { } height)
+            {
+                wall["heightMeters"] = Math.Round(height, 4);
+            }
+
             // Layers that were not sent stay only while they still add up to the wall.
             var build = e.Build is { } given ? Build.ToJson(given) : old?["build"]?.DeepClone() as JsonArray;
             if (build is { Count: > 0 } && Math.Abs(build.Sum(l => l!["thicknessMeters"]!.GetValue<double>()) - t) <= BuildTolerance)
@@ -253,6 +290,21 @@ public static class WallCorrection
         return (JsonSerializer.SerializeToElement(wallsAnswer), JsonSerializer.SerializeToElement(openingsAnswer), new WallTeachings(openingLessons, notWallLayers));
 
         double Meters(double points) => Math.Round(points * metersPerPoint, 4);
+    }
+
+    /// <summary>What the builder named: left out it stays, empty takes it away.</summary>
+    private static void Name(JsonObject opening, string name, string? given)
+    {
+        if (given is null)
+        {
+            return;
+        }
+
+        opening.Remove(name);
+        if (given.Trim() is { Length: > 0 } text)
+        {
+            opening[name] = text;
+        }
     }
 
     private static void AddNote(JsonObject answer, string note)

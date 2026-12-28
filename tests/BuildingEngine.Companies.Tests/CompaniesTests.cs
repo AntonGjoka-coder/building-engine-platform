@@ -119,6 +119,59 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
     }
 
     [Fact]
+    public async Task An_option_is_paid_only_where_it_is_chosen_and_clients_see_those_offered()
+    {
+        var owner = await Service.CompanyAsync("Opsionet");
+        await owner.PriceAllAsync();
+        await owner.PostAsync("catalog/options", new { });
+        await owner.PostAsync("catalog/options", new { });
+        var items = (await owner.GetAsync("catalog")).AsArray();
+        JsonNode Named(string name) => Assert.Single(items, i => i!["name"]!.GetValue<string>() == name)!;
+        var (parquet, grey, kitchen, door) = (Named("Parket / laminat"), Named("Laminat gri"), Named("Kuzhinë lisi"), Named("Derë lisi"));
+        Assert.Equal("floor_area", grey["basis"]!.GetValue<string>());
+        Assert.Equal(parquet["id"]!.GetValue<Guid>(), grey["option"]!["of"]!.GetValue<Guid>());
+
+        // An option takes the place of a standard item, not of another option, and has a colour that is one.
+        async Task Set(JsonNode item, decimal? price, object option) =>
+            await owner.PutAsync($"catalog/{item["id"]}", new { category = "Opsione", name = item["name"], unit = item["unit"], price, waste = 0, basis = "manual", norm = 1, active = true, option });
+        var wrong = new { category = "Opsione", name = "X", unit = "m²", waste = 0, basis = "manual", norm = 1, active = true };
+        await owner.RefusedAsync(HttpMethod.Post, "catalog", new { wrong.category, wrong.name, wrong.unit, wrong.basis, wrong.norm, wrong.active, option = new { of = grey["id"] } });
+        await owner.RefusedAsync(HttpMethod.Post, "catalog", new { wrong.category, wrong.name, wrong.unit, wrong.basis, wrong.norm, wrong.active, option = new { of = parquet["id"], look = new { pattern = "wood", color = "red" } } });
+        await Set(grey, 25, new { of = parquet["id"], look = new { pattern = "wood", color = "#a8a197" }, offered = true, extra = 6 });
+        await Set(kitchen, 900, new { of = kitchen["option"]!["of"], look = kitchen["option"]!["look"] });
+        await Set(door, 300, new { of = door["option"]!["of"], look = door["option"]!["look"] });
+
+        double chosen = 0;
+        engine.Edit = plan =>
+        {
+            var floor = plan["model"]!["floors"]![0]!;
+            var room = floor["rooms"]!.AsArray().First(r => r!["type"]?.GetValue<string>() == "living_room")!;
+            chosen = room["area"]!.GetValue<double>();
+            plan["roomBuilds"] = new JsonArray(new JsonObject { ["roomId"] = room["id"]!.DeepClone(), ["floor"] = new JsonArray(), ["ceiling"] = new JsonArray(), ["floorOption"] = grey["id"]!.DeepClone() });
+            floor["fixtures"]!.AsArray().First(f => f!["type"]?.GetValue<string>() == "kitchen_counter")!["objectId"] = kitchen["id"]!.DeepClone();
+            plan["openings"]!["openings"]!.AsArray().First(o => o!["kind"]!.GetValue<string>() == "door")!["option"] = door["id"]!.DeepClone();
+        };
+        var project = await owner.PublishedAsync();
+        var seen = await owner.GetAsync($"projects/{project}");
+        decimal Measured(string name) => List(seen["cost"]!, "lines").Where(l => l!["name"]!.GetValue<string>() == name).Sum(l => l!["measured"]!.GetValue<decimal>());
+        var doors = List(seen, "components").Count(c => c!["kind"]!.GetValue<string>() == "door");
+        Assert.True(chosen > 5);
+        Assert.Equal((decimal)Math.Round(chosen, 3), Measured("Laminat gri"));
+        Assert.Equal((1m, 1m, doors - 1m), (Measured("Kuzhinë lisi"), Measured("Derë lisi"), Measured("Derë")));
+        Assert.True(Measured("Parket / laminat") > 0);
+        Assert.Contains(List(seen, "components"), c => c!["kind"]!.GetValue<string>() == "door" && c["detail"]!.GetValue<string>().EndsWith("Derë lisi", StringComparison.Ordinal));
+
+        // A client is told of what is offered, with what it adds, and of what is already there.
+        var home = await Service.Visitor().GetAsync($"public/companies/opsionet/apartments/{List(seen, "apartments")[0]!["id"]}");
+        var offered = Assert.Single(List(home, "objects"), o => o!["offered"]!.GetValue<bool>())!;
+        Assert.Equal(("Laminat gri", 6m, "#a8a197"), (offered["name"]!.GetValue<string>(), offered["extra"]!.GetValue<decimal>(), offered["look"]!["color"]!.GetValue<string>()));
+        Assert.DoesNotContain("\"price\":25", home.ToJsonString(), StringComparison.Ordinal);
+
+        // An option can be taken off the list, a standard item cannot.
+        await owner.DeleteAsync($"catalog/{Named("Pllaka antracit")["id"]}");
+    }
+
+    [Fact]
     public async Task Clients_see_the_photos_of_what_is_for_sale()
     {
         static byte[] Jpeg(byte n) => [0xFF, 0xD8, 0xFF, 0xE0, n];
@@ -534,7 +587,7 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
         var walls = home["model"]!["floors"]![0]!["walls"]!.AsArray().Select(w => new { id = w!["id"]!.GetValue<int>(), start = w["start"], end = w["end"], thickness = w["thickness"], openings = Array.Empty<object>() });
         object Layout(string floor) => new { walls, windows = Array.Empty<int>(), rooms = new[] { new { id = 1, floor, paint = "sage" } }, furniture = new[] { new { type = "sofa", x = 1.5, y = 2.5, rotation = 90 } }, fixtures = new[] { new { id = 1, x = 1.5, y = 2.5, rotation = 90, gone = false } } };
         var ask = $"public/companies/Paketat/apartments/{id}/requests";
-        await visitor.RefusedAsync(HttpMethod.Post, ask, new { name = "Arta", contact = "044", message = "A bëhet kështu?", layout = Layout(new string('x', 40)) });
+        await visitor.RefusedAsync(HttpMethod.Post, ask, new { name = "Arta", contact = "044", message = "A bëhet kështu?", layout = Layout(new string('x', 41)) });
         var token = (await visitor.PostAsync(ask, new { name = "Arta", contact = "044", message = "A bëhet kështu?", layout = Layout("dark"), packageId = plus["id"]!.GetValue<Guid>() }))!["token"]!.GetValue<string>();
         Assert.Equal(1, (await owner.GetAsync("requests/waiting")).GetValue<int>());
         var request = (await owner.GetAsync("requests"))[0]!;

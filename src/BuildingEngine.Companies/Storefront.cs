@@ -114,18 +114,23 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
             home.Listing,
             apartment = Public(home.Apartment, [home.Floor], home.Listing),
             model = home.Part.ToModel(),
-            objects = await ObjectsAsync(company.Id, home.Part, ct),
+            objects = await ObjectsAsync(company.Id, home, ct),
             photos = await photos.OfApartmentAsync(id, ct),
             inner = InnerWalls(home),
             packages = (await packages.OfferAsync(company.Id, home.Floor, home.Apartment, ct)).Select(p => new { p.Package.Id, p.Package.Name, p.Package.Description, price = home.Listing == "sale" ? p.Price : null }),
         };
     }
 
-    /// <summary>The company's own objects that stand there, by name and 3D model.</summary>
-    private async Task<object> ObjectsAsync(Guid companyId, Snapshot part, CancellationToken ct)
+    /// <summary>The company's own objects and options that are there, and those a client may choose: by name, look and 3D model, with what each adds to the price.</summary>
+    private async Task<object> ObjectsAsync(Guid companyId, Home home, CancellationToken ct)
     {
-        var ids = part.Fixtures.Select(f => f.ObjectId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return ids.Count == 0 ? Array.Empty<object>() : (await catalog.ItemsAsync(companyId, ct)).Where(i => i.Shape is not null && ids.Contains(i.Id.ToString())).Select(i => new { i.Id, i.Name, i.Symbol, i.Model, i.Shape!.Turn });
+        var ids = home.Part.Fixtures.Select(f => f.ObjectId).Concat(home.Part.Rooms.SelectMany(r => new[] { r.FloorOption, r.WallOption })).Concat(home.Part.Walls.SelectMany(w => w.Openings).Select(o => o.Option))
+            .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (await catalog.ItemsAsync(companyId, ct)).Where(i => (i.Shape is not null || i.Option is not null) && (ids.Contains(i.Id.ToString()) || (i.Active && i.Option is { Offered: true }))).Select(i => new
+        {
+            i.Id, i.Name, i.Symbol, i.Model, turn = i.Shape?.Turn ?? 0, i.Basis, i.Match, i.Option?.Of, i.Option?.Look, offered = i.Active && i.Option is { Offered: true }, i.Unit, i.Shape,
+            extra = home.Listing == "sale" ? i.Option?.Extra : null,
+        });
     }
 
     /// <summary>The apartment on one page, for a client or for the team that sells it.</summary>
@@ -410,17 +415,20 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         static bool At(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Object && Is(p, "x", -10_000, 10_000) && Is(p, "y", -10_000, 10_000);
         static bool List(JsonElement e, string name, int most, Func<JsonElement, bool> each) =>
             !e.TryGetProperty(name, out var list) || (list.ValueKind == JsonValueKind.Array && list.GetArrayLength() <= most && list.EnumerateArray().All(each));
-        static bool Word(JsonElement e, string name) => !e.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null || (v.ValueKind == JsonValueKind.String && v.GetString()!.Length <= 30);
+        static bool Word(JsonElement e, string name) => !e.TryGetProperty(name, out var v) || v.ValueKind == JsonValueKind.Null || (v.ValueKind == JsonValueKind.String && v.GetString()!.Length <= 40);
+        static bool Maybe(JsonElement e, string name, double low, double high) => !e.TryGetProperty(name, out _) || Is(e, name, low, high);
         return List(layout, "windows", 100, w => w.ValueKind == JsonValueKind.Number)
             && List(layout, "rooms", 200, r => r.ValueKind == JsonValueKind.Object && Is(r, "id", 0, int.MaxValue) && Word(r, "floor") && Word(r, "paint"))
             && List(layout, "furniture", 200, f => f.ValueKind == JsonValueKind.Object && Is(f, "x", -10_000, 10_000) && Is(f, "y", -10_000, 10_000) && Is(f, "rotation", -360, 360)
                 && f.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString()!.Length <= 30)
             && List(layout, "fixtures", 500, f => f.ValueKind == JsonValueKind.Object && Is(f, "id", 0, int.MaxValue) && Is(f, "x", -10_000, 10_000) && Is(f, "y", -10_000, 10_000) && Is(f, "rotation", -720, 720)
-                && f.TryGetProperty("gone", out var gone) && gone.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                && f.TryGetProperty("gone", out var gone) && gone.ValueKind is JsonValueKind.True or JsonValueKind.False
+                && Maybe(f, "width", 0.01, 20) && Maybe(f, "depth", 0.01, 20) && Maybe(f, "height", 0.01, 10) && Word(f, "option"))
+            && List(layout, "doors", 200, d => d.ValueKind == JsonValueKind.Object && Is(d, "id", 0, int.MaxValue) && Word(d, "option"))
             && layout.TryGetProperty("walls", out var walls) && walls.ValueKind == JsonValueKind.Array && walls.GetArrayLength() <= 500
             && walls.EnumerateArray().All(w => w.ValueKind == JsonValueKind.Object && At(w, "start") && At(w, "end") && Is(w, "thickness", 0.01, 2)
                 && w.TryGetProperty("openings", out var o) && o.ValueKind == JsonValueKind.Array && o.GetArrayLength() <= 50
-                && o.EnumerateArray().All(x => x.ValueKind == JsonValueKind.Object && Is(x, "from", -1, 1000) && Is(x, "to", -1, 1000)
+                && o.EnumerateArray().All(x => x.ValueKind == JsonValueKind.Object && Is(x, "from", -1, 1000) && Is(x, "to", -1, 1000) && Maybe(x, "sill", 0, 10) && Maybe(x, "head", 0, 10)
                     && x.TryGetProperty("kind", out var k) && k.ValueKind == JsonValueKind.String && k.GetString() is "door" or "window" or "passage"));
     }
 }

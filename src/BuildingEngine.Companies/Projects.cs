@@ -388,9 +388,15 @@ public sealed class Projects(Db db, Catalog catalog, PlatformClient platform)
         await ForEditAsync(caller, id, ct);
         var floor = (await FloorsAsync(id, ct)).FirstOrDefault(f => f.Id == floorId) ?? throw RefusedException.Missing("Kati");
         var fixture = floor.Snapshot?.Fixtures.FirstOrDefault(f => f.Id == fixtureId) ?? throw RefusedException.Missing("Pajisja");
-        if (!(await catalog.ItemsAsync(caller.CompanyId, ct)).Exists(i => i.Id == request.ItemId))
+        var items = await catalog.ItemsAsync(caller.CompanyId, ct);
+        if (!items.Exists(i => i.Id == request.ItemId))
         {
             throw RefusedException.Missing("Elementi");
+        }
+
+        if (items.Find(i => i.Is(fixture.ObjectId)) is { } put && put.Id != request.ItemId)
+        {
+            throw RefusedException.Conflict($"Në plan është zgjedhur {put.Name}. Ndërrojeni te ndërtuesi.");
         }
 
         await db.ExecuteAsync("UPDATE floors SET fixture_items = fixture_items || jsonb_build_object($2::text, $3::text) WHERE id = $1", ct,

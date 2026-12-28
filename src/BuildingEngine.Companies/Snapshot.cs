@@ -6,9 +6,11 @@ public sealed record Point(double X, double Y);
 
 public sealed record Layer(string Material, double ThicknessMeters);
 
-public sealed record Room(int Id, string? Name, string? Type, IReadOnlyList<Point> Outline, double Area, IReadOnlyList<Layer> Floor, IReadOnlyList<Layer> Ceiling);
+/// <summary>A room. <paramref name="FloorOption"/> and <paramref name="WallOption"/> are the catalog items chosen to finish it, in place of the standard ones.</summary>
+public sealed record Room(int Id, string? Name, string? Type, IReadOnlyList<Point> Outline, double Area, IReadOnlyList<Layer> Floor, IReadOnlyList<Layer> Ceiling,
+    string? FloorOption = null, string? WallOption = null);
 
-public sealed record Opening(int Id, string Kind, double Offset, double Width, double Sill, double Head, string Material);
+public sealed record Opening(int Id, string Kind, double Offset, double Width, double Sill, double Head, string Material, string? Option = null);
 
 public sealed record Wall(int Id, Point Start, Point End, double Thickness, double Height, IReadOnlyList<Opening> Openings, IReadOnlyList<Layer> Build)
 {
@@ -50,23 +52,26 @@ public sealed record Snapshot(double Height, IReadOnlyList<Room> Rooms, IReadOnl
         }
 
         var builds = List(Object(plan, "walls"), "walls").ToDictionary(w => w.GetProperty("id").GetInt32(), w => Layers(w, "build"));
-        var materials = List(Object(plan, "openings"), "openings").ToDictionary(o => o.GetProperty("id").GetInt32(), o => Text(o, "material") ?? "");
+        var materials = List(Object(plan, "openings"), "openings").ToDictionary(o => o.GetProperty("id").GetInt32(), o => (Material: Text(o, "material") ?? "", Option: Text(o, "option")));
         var codes = List(Object(plan, "fixtures"), "fixtures").ToDictionary(f => f.GetProperty("id").GetInt32(), f => (Label: Text(f, "label"), Signature: Text(f, "signature")));
-        var surfaces = List(plan, "roomBuilds").ToDictionary(r => r.GetProperty("roomId").GetInt32(), r => (Floor: Layers(r, "floor"), Ceiling: Layers(r, "ceiling")));
+        var surfaces = List(plan, "roomBuilds").ToDictionary(r => r.GetProperty("roomId").GetInt32(), r => (Floor: Layers(r, "floor"), Ceiling: Layers(r, "ceiling"), FloorOption: Text(r, "floorOption"), WallOption: Text(r, "wallOption")));
         return new Snapshot(
             Number(floor, "height"),
             [.. List(floor, "rooms").Select(r =>
             {
                 var id = r.GetProperty("id").GetInt32();
-                var (top, bottom) = surfaces.GetValueOrDefault(id, ([], []));
-                return new Room(id, RoomName(Text(r, "name"), symbols), Text(r, "type"), [.. r.GetProperty("outline").EnumerateArray().Select(At)], Number(r, "area"), top, bottom);
+                var (top, bottom, floorOption, wallOption) = surfaces.GetValueOrDefault(id, ([], [], null, null));
+                return new Room(id, RoomName(Text(r, "name"), symbols), Text(r, "type"), [.. r.GetProperty("outline").EnumerateArray().Select(At)], Number(r, "area"), top, bottom, floorOption, wallOption);
             })],
             [.. List(floor, "walls").Select(w =>
             {
                 var id = w.GetProperty("id").GetInt32();
                 return new Wall(id, At(w.GetProperty("start")), At(w.GetProperty("end")), Number(w, "thickness"), Number(w, "height"),
-                    [.. List(w, "openings").Select(o => new Opening(o.GetProperty("id").GetInt32(), Text(o, "kind")!, Number(o, "offset"), Number(o, "width"), Number(o, "sill"), Number(o, "head"),
-                        materials.GetValueOrDefault(o.GetProperty("id").GetInt32(), "")))],
+                    [.. List(w, "openings").Select(o =>
+                    {
+                        var (material, option) = materials.GetValueOrDefault(o.GetProperty("id").GetInt32(), ("", null));
+                        return new Opening(o.GetProperty("id").GetInt32(), Text(o, "kind")!, Number(o, "offset"), Number(o, "width"), Number(o, "sill"), Number(o, "head"), material, option);
+                    })],
                     builds.GetValueOrDefault(id, []));
             })],
             [.. List(floor, "fixtures").Select(f =>
@@ -117,9 +122,9 @@ public sealed record Snapshot(double Height, IReadOnlyList<Room> Rooms, IReadOnl
                 walls = Walls.Select(w => new
                 {
                     w.Id, w.Start, w.End, w.Thickness, w.Height,
-                    openings = w.Openings.Select(o => new { o.Id, o.Kind, o.Offset, o.Width, o.Sill, o.Head, confidence = 1, assumed = false }),
+                    openings = w.Openings.Select(o => new { o.Id, o.Kind, o.Offset, o.Width, o.Sill, o.Head, confidence = 1, assumed = false, o.Option }),
                 }),
-                rooms = Rooms.Select(r => new { r.Id, r.Name, r.Type, r.Outline, r.Area, needsReview = false }),
+                rooms = Rooms.Select(r => new { r.Id, r.Name, r.Type, r.Outline, r.Area, needsReview = false, r.FloorOption, r.WallOption }),
                 fixtures = Fixtures.Select(f => new
                 {
                     f.Id, f.Type, f.Category, f.RoomId, f.Position, f.Rotation, f.Width, f.Depth, f.Height, f.Elevation, f.Mount, source = "architect", needsReview = false, f.ObjectId,

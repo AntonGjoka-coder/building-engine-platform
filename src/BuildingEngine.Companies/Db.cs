@@ -156,7 +156,7 @@ public sealed class Db(NpgsqlDataSource source, IConfiguration configuration)
         );
         -- Columns that came after the first version, for the databases made with it.
         ALTER TABLE catalog ADD COLUMN IF NOT EXISTS supplier text NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS pack numeric(14, 4) CHECK (pack > 0), ADD COLUMN IF NOT EXISTS work boolean NOT NULL DEFAULT false;
-        ALTER TABLE catalog ADD COLUMN IF NOT EXISTS shape jsonb;
+        ALTER TABLE catalog ADD COLUMN IF NOT EXISTS shape jsonb, ADD COLUMN IF NOT EXISTS option jsonb;
         CREATE TABLE IF NOT EXISTS catalog_models (item_id uuid PRIMARY KEY REFERENCES catalog ON DELETE CASCADE, version text NOT NULL, glb bytea NOT NULL);
         CREATE TABLE IF NOT EXISTS photos (
             id            uuid PRIMARY KEY,
