@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Threading.RateLimiting;
+using BuildingEngine;
 using BuildingEngine.Companies;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -44,7 +45,7 @@ builder.Services.Configure<FormOptions>(o => o.MultipartBodyLengthLimit = maxUpl
 builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = maxUpload + (1024 * 1024));
 
 var app = builder.Build();
-await app.Services.GetRequiredService<Db>().MigrateAsync(CancellationToken.None);
+await DatabaseStart.RunAsync(() => app.Services.GetRequiredService<Db>().MigrateAsync(CancellationToken.None), app.Logger);
 
 app.UseForwardedHeaders();
 app.UseExceptionHandler();

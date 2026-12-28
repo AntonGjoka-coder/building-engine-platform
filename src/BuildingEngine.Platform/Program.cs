@@ -1,3 +1,4 @@
+using BuildingEngine;
 using BuildingEngine.Platform.Jobs;
 using BuildingEngine.Platform.Plans;
 using BuildingEngine.Platform.Steps;
@@ -80,7 +81,8 @@ var app = builder.Build();
 
 await using (var scope = app.Services.CreateAsyncScope())
 {
-    await scope.ServiceProvider.GetRequiredService<PlanJobStore>().MigrateAsync(CancellationToken.None);
+    var store = scope.ServiceProvider.GetRequiredService<PlanJobStore>();
+    await DatabaseStart.RunAsync(() => store.MigrateAsync(CancellationToken.None), app.Logger);
 }
 
 app.UseExceptionHandler();
