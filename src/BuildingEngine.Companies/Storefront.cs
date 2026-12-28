@@ -15,7 +15,7 @@ public sealed record TeamReply(string? Message, decimal? Price, Answer[]? Answer
 public sealed record ChosenPackage(Guid Id, string Name, decimal? Price);
 
 /// <summary>What anyone sees of a company: its published projects, and what they ask about an apartment.</summary>
-public sealed class Storefront(Db db, Projects projects, Packages packages, Catalog catalog, BuildingClient building)
+public sealed class Storefront(Db db, Projects projects, Packages packages, Catalog catalog, Photos photos, BuildingClient building)
 {
     private const int MaxLayout = 400_000;
 
@@ -28,7 +28,9 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
     /// <summary>Every published apartment of every company, for the search. A sold one stays, shaded.</summary>
     public async Task<object> SearchAsync(CancellationToken ct) => await db.ListAsync($"""
         SELECT a.id, a.code, a.status, CASE WHEN p.listing = 'sale' AND a.status = 'available' THEN a.price END, f.level, f.name, p.id, p.name, p.location, p.description, p.listing, p.lat, p.lng, c.name, c.slug,
-               (SELECT count(DISTINCT x.level) FROM floors x WHERE x.project_id = p.id), r.area, r.bedrooms, r.bathrooms
+               (SELECT count(DISTINCT x.level) FROM floors x WHERE x.project_id = p.id), r.area, r.bedrooms, r.bathrooms,
+               (SELECT ph.id FROM photos ph WHERE a.status <> 'sold' AND a.id = ANY (ph.apartment_ids) ORDER BY ph.position, ph.created_at LIMIT 1),
+               (SELECT count(*) FROM photos ph WHERE a.status <> 'sold' AND {Photos.Shows})
         FROM apartments a JOIN floors f ON f.id = a.floor_id JOIN projects p ON p.id = f.project_id JOIN companies c ON c.id = p.company_id
         CROSS JOIN LATERAL (SELECT COALESCE(sum((x->>'area')::double precision), 0) AS area, count(*) FILTER (WHERE x->>'type' = 'bedroom') AS bedrooms, count(*) FILTER (WHERE x->>'type' IN ('bathroom', 'toilet')) AS bathrooms
             FROM jsonb_array_elements(f.snapshot->'rooms') x WHERE (x->>'id')::integer = ANY (a.room_ids)) r
@@ -40,6 +42,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         ProjectId = r.GetGuid(6), Project = r.GetString(7), Location = r.GetString(8), Description = r.GetString(9), Listing = r.GetString(10),
         Lat = r.IsDBNull(11) ? (double?)null : r.GetDouble(11), Lng = r.IsDBNull(12) ? (double?)null : r.GetDouble(12), Company = r.GetString(13), Slug = r.GetString(14),
         Floors = r.GetInt64(15), Area = r.GetDouble(16), Bedrooms = r.GetInt64(17), Bathrooms = r.GetInt64(18),
+        Photo = r.IsDBNull(19) ? (Guid?)null : r.GetGuid(19), Photos = r.GetInt64(20),
     }, ct);
 
     public async Task<object> CompanyAsync(string slug, CancellationToken ct)
@@ -57,12 +60,13 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
                        (SELECT count(*) FROM apartments a JOIN floors f ON f.id = a.floor_id WHERE f.project_id = p.id AND a.status <> 'hidden'),
                        (SELECT count(*) FROM apartments a JOIN floors f ON f.id = a.floor_id WHERE f.project_id = p.id AND a.status = 'available'),
                        (SELECT min(a.price) FROM apartments a JOIN floors f ON f.id = a.floor_id WHERE f.project_id = p.id AND a.status = 'available' AND p.listing = 'sale'),
-                       (SELECT count(*) FROM floors f WHERE f.project_id = p.id)
+                       (SELECT count(*) FROM floors f WHERE f.project_id = p.id),
+                       (SELECT ph.id FROM photos ph WHERE ph.project_id = p.id AND cardinality(ph.apartment_ids) = 0 ORDER BY ph.position, ph.created_at LIMIT 1)
                 FROM projects p WHERE p.company_id = $1 AND p.stage = 'published' ORDER BY p.created_at DESC
                 """, r => new
             {
                 Id = r.GetGuid(0), Name = r.GetString(1), Location = r.GetString(2), Description = r.GetString(3), Listing = r.GetString(4),
-                Apartments = r.GetInt64(5), Available = r.GetInt64(6), PriceFrom = r.Number(7), Floors = r.GetInt64(8), Units = units[r.GetGuid(0)],
+                Apartments = r.GetInt64(5), Available = r.GetInt64(6), PriceFrom = r.Number(7), Floors = r.GetInt64(8), Units = units[r.GetGuid(0)], Photo = r.IsDBNull(9) ? (Guid?)null : r.GetGuid(9),
             }, ct, company.Id),
         };
     }
@@ -78,6 +82,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         {
             company = new { company.Name, company.Slug },
             project = new { id, project.Name, project.Location, project.Description, project.Listing },
+            photos = await photos.OfBuildingAsync(id, ct),
             floors = floors.Where(f => f.Snapshot is not null).Select(f => new
             {
                 f.Id, f.Name, f.Level, f.Snapshot!.Height,
@@ -106,6 +111,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
             apartment = Public(home.Apartment, [home.Floor], home.Listing),
             model = home.Part.ToModel(),
             objects = await ObjectsAsync(company.Id, home.Part, ct),
+            photos = await photos.OfApartmentAsync(id, ct),
             inner = InnerWalls(home),
             packages = (await packages.OfferAsync(company.Id, home.Floor, home.Apartment, ct)).Select(p => new { p.Package.Id, p.Package.Name, p.Package.Description, price = home.Listing == "sale" ? p.Price : null }),
         };

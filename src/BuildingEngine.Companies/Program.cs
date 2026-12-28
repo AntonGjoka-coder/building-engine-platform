@@ -15,6 +15,7 @@ builder.Services.AddScoped<Accounts>();
 builder.Services.AddScoped<Catalog>();
 builder.Services.AddScoped<Projects>();
 builder.Services.AddScoped<Packages>();
+builder.Services.AddScoped<Photos>();
 builder.Services.AddScoped<Storefront>();
 builder.Services.AddHttpClient<PlatformClient>(c =>
 {
@@ -102,6 +103,7 @@ open.MapGet("/objects/{id:guid}/model.glb", async (Guid id, HttpContext c, Catal
     c.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
     return Results.File(glb, "model/gltf-binary");
 });
+open.MapGet("/photos/{id:guid}", async (Guid id, string? size, HttpContext c, Photos photos, CancellationToken ct) => Picture(c, await photos.PublicFileAsync(id, size == "small", ct), "public"));
 open.MapGet("/requests/{token}", (string token, Storefront store, CancellationToken ct) => store.FollowAsync(token, ct));
 open.MapPost("/requests/{token}", async (string token, ClientReply reply, Storefront store, CancellationToken ct) =>
 {
@@ -135,14 +137,8 @@ team.MapPost("/catalog", (ItemRequest r, HttpContext c, Catalog catalog, Cancell
 team.MapDelete("/catalog/{id:guid}", (Guid id, HttpContext c, Catalog catalog, CancellationToken ct) => Done(catalog.RemoveAsync(Me(c), id, ct)));
 team.MapPut("/catalog/{id:guid}/model", async (Guid id, IFormFile file, HttpContext c, Catalog catalog, CancellationToken ct) =>
 {
-    if (file.Length > Glb.MaxBytes)
-    {
-        throw RefusedException.Invalid($"Modeli është më i madh se {Glb.MaxBytes / 1024 / 1024} MB.");
-    }
-
-    using var memory = new MemoryStream();
-    await file.CopyToAsync(memory, ct);
-    return await Done(catalog.SetModelAsync(Me(c), id, memory.ToArray(), ct));
+    var glb = await BytesAsync(file, Glb.MaxBytes, "Modeli", ct);
+    return await Done(catalog.SetModelAsync(Me(c), id, glb, ct));
 }).DisableAntiforgery();
 team.MapDelete("/catalog/{id:guid}/model", (Guid id, HttpContext c, Catalog catalog, CancellationToken ct) => Done(catalog.SetModelAsync(Me(c), id, null, ct)));
 team.MapPut("/catalog/{id:guid}", (Guid id, ItemRequest r, HttpContext c, Catalog catalog, CancellationToken ct) => catalog.SaveAsync(Me(c), id, r, ct));
@@ -184,6 +180,16 @@ one.MapGet("/cost.xlsx", async (Guid id, HttpContext c, Projects projects, Cance
     await projects.CostOfAsync(Me(c), id, ct) is var (project, cost) ? Results.File(Files.CostExcel(project, cost), Excel, "kostoja.xlsx") : null);
 one.MapGet("/shopping.xlsx", async (Guid id, string? supplier, HttpContext c, Projects projects, CancellationToken ct) =>
     Results.File(Files.ShoppingExcel((await projects.CostOfAsync(Me(c), id, ct)).Cost, supplier), Excel, "blerja.xlsx"));
+one.MapGet("/photos", (Guid id, HttpContext c, Photos photos, CancellationToken ct) => photos.ListAsync(Me(c), id, ct));
+one.MapPost("/photos", async (Guid id, IFormFile file, IFormFile? small, [FromForm] string? caption, [FromForm] Guid[]? apartmentIds, HttpContext c, Photos photos, CancellationToken ct) =>
+{
+    var bytes = await BytesAsync(file, Photos.MaxBytes, "Skedari i fotos", ct);
+    return new { id = await photos.AddAsync(Me(c), id, bytes, small is null ? bytes : await BytesAsync(small, Photos.MaxBytes, "Skedari i fotos", ct), new PhotoRequest(caption, apartmentIds), ct) };
+}).DisableAntiforgery();
+one.MapPut("/photos/order", (Guid id, PhotoOrder r, HttpContext c, Photos photos, CancellationToken ct) => Done(photos.OrderAsync(Me(c), id, r, ct)));
+one.MapPut("/photos/{photoId:guid}", (Guid id, Guid photoId, PhotoRequest r, HttpContext c, Photos photos, CancellationToken ct) => Done(photos.ChangeAsync(Me(c), id, photoId, r, ct)));
+one.MapDelete("/photos/{photoId:guid}", (Guid id, Guid photoId, HttpContext c, Photos photos, CancellationToken ct) => Done(photos.RemoveAsync(Me(c), id, photoId, ct)));
+one.MapGet("/photos/{photoId:guid}/file", async (Guid id, Guid photoId, string? size, HttpContext c, Photos photos, CancellationToken ct) => Picture(c, await photos.FileAsync(Me(c), id, photoId, size == "small", ct), "private"));
 one.MapGet("/requests", (Guid id, HttpContext c, Storefront store, CancellationToken ct) => store.RequestsAsync(Me(c), id, ct));
 one.MapPost("/requests/{requestId:guid}/answer", (Guid id, Guid requestId, TeamReply r, HttpContext c, Storefront store, CancellationToken ct) => Done(store.AnswerAsync(Me(c), id, requestId, r, ct)));
 
@@ -223,6 +229,26 @@ static async Task<IResult> Done(Task work)
 {
     await work;
     return Results.NoContent();
+}
+
+static async Task<byte[]> BytesAsync(IFormFile file, int most, string what, CancellationToken ct)
+{
+    if (file.Length > most)
+    {
+        throw RefusedException.Invalid($"{what} është më i madh se {most / 1024 / 1024} MB.");
+    }
+
+    using var memory = new MemoryStream();
+    await file.CopyToAsync(memory, ct);
+    return memory.ToArray();
+}
+
+// A picture never changes under its address, but it goes when the building is taken off the page: kept for a day at most.
+static IResult Picture(HttpContext c, (byte[] Bytes, string Type) picture, string kept)
+{
+    c.Response.Headers.CacheControl = $"{kept}, max-age=86400";
+    c.Response.Headers.XContentTypeOptions = "nosniff";
+    return Results.File(picture.Bytes, picture.Type);
 }
 
 static async Task EditAsync(Guid planId, string what, HttpContext c, Projects projects, PlatformClient platform, CancellationToken ct)

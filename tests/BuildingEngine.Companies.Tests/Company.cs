@@ -138,6 +138,23 @@ public sealed class User(HttpClient http)
         return await http.PutAsync(new Uri($"api/v1/{path}", UriKind.Relative), form);
     }
 
+    /// <summary>Sends a picture, for these apartments or the whole building.</summary>
+    public async Task<HttpResponseMessage> PhotoAsync(Guid project, byte[] file, byte[]? small, params Guid[] apartments)
+    {
+        using var form = new MultipartFormDataContent { { new ByteArrayContent(file), "file", "foto.jpg" }, { new StringContent("Salloni"), "caption" } };
+        if (small is not null)
+        {
+            form.Add(new ByteArrayContent(small), "small", "foto.jpg");
+        }
+
+        foreach (var a in apartments)
+        {
+            form.Add(new StringContent(a.ToString()), "apartmentIds");
+        }
+
+        return await http.PostAsync(new Uri($"api/v1/projects/{project}/photos", UriKind.Relative), form);
+    }
+
     /// <summary>Confirms every drawing the reading was not sure of or did not know.</summary>
     public async Task NameAllAsync(Guid project)
     {
