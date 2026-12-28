@@ -238,7 +238,7 @@ public sealed class Catalog(Db db)
             await db.ExecuteAsync("""
                 INSERT INTO catalog (id, company_id, category, name, symbol, unit, basis, match, norm, active, position)
                 SELECT gen_random_uuid(), c.id, $1, $2, CASE WHEN EXISTS (SELECT FROM catalog s WHERE s.company_id = c.id AND lower(s.symbol) = lower($3)) THEN '' ELSE $3 END, $4, $5, $6, $7, $8, $9
-                FROM companies c WHERE NOT EXISTS (SELECT FROM catalog o WHERE o.company_id = c.id AND o.basis = $5 AND o.match = $6)
+                FROM companies c WHERE NOT c.person AND NOT EXISTS (SELECT FROM catalog o WHERE o.company_id = c.id AND o.basis = $5 AND o.match = $6)
                 """, ct, i.Category, i.Name, i.Symbol, i.Unit, i.Basis, i.Match, i.Norm, i.Active, n);
         }
     }

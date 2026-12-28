@@ -6,7 +6,7 @@ using Npgsql;
 
 namespace BuildingEngine.Companies;
 
-public sealed record RegisterRequest(string? Company, string? Name, string? Email, string? Password);
+public sealed record RegisterRequest(string? Company, string? Name, string? Email, string? Password, bool Person = false);
 
 public sealed record SignInRequest(string? Email, string? Password);
 
@@ -31,6 +31,11 @@ public sealed class Accounts(Db db)
     /// <summary>A new company with its default roles, its starting catalog and its owner, signed in.</summary>
     public async Task<string> RegisterAsync(RegisterRequest request, CancellationToken ct)
     {
+        if (request.Person)
+        {
+            return await RegisterPersonAsync(request, ct);
+        }
+
         var company = Check.Text(request.Company, "emri i kompanisë", 80);
         var name = Check.Text(request.Name, "emri juaj");
         var email = Email(request.Email);
@@ -56,6 +61,30 @@ public sealed class Accounts(Db db)
         return await StartSessionAsync(userId, ct);
     }
 
+    /// <summary>Someone who sells their own home. The dash keeps their link name apart from every company's.</summary>
+    private async Task<string> RegisterPersonAsync(RegisterRequest request, CancellationToken ct)
+    {
+        var name = Check.Text(request.Name, "emri juaj", 80);
+        var email = Email(request.Email);
+        var password = Password(request.Password);
+        Guid companyId = Guid.NewGuid(), roleId = Guid.NewGuid(), userId = Guid.NewGuid();
+        try
+        {
+            await db.TogetherAsync(
+            [
+                ("INSERT INTO companies (id, name, slug, person) VALUES ($1, $2, $3, true)", [companyId, name, $"individ-{companyId:N}"]),
+                ("INSERT INTO roles (id, company_id, name, permissions, is_owner) VALUES ($1, $2, 'Individ', $3, true)", [roleId, companyId, Array.Empty<string>()]),
+                ("INSERT INTO users (id, company_id, role_id, name, email, password_hash) VALUES ($1, $2, $3, $4, $5, $6)", [userId, companyId, roleId, name, email, Hasher.HashPassword("", password)]),
+            ], ct);
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            throw RefusedException.Conflict("Ky email është i regjistruar. Hyni me të.");
+        }
+
+        return await StartSessionAsync(userId, ct);
+    }
+
     public async Task<string> SignInAsync(SignInRequest request, CancellationToken ct)
     {
         var user = await db.FirstAsync("SELECT id, password_hash FROM users WHERE lower(email) = lower($1) AND active AND password_hash IS NOT NULL",
@@ -69,10 +98,10 @@ public sealed class Accounts(Db db)
     public Task SignOutAsync(string token, CancellationToken ct) => db.ExecuteAsync("DELETE FROM sessions WHERE token_hash = $1", ct, Token.Hash(token));
 
     public Task<Caller?> CallerAsync(string token, CancellationToken ct) => db.FirstAsync("""
-        SELECT u.id, u.company_id, u.name, u.email, r.name, r.permissions, c.name, c.slug
+        SELECT u.id, u.company_id, u.name, u.email, r.name, r.permissions, c.name, c.slug, c.person
         FROM sessions s JOIN users u ON u.id = s.user_id JOIN roles r ON r.id = u.role_id JOIN companies c ON c.id = u.company_id
         WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active
-        """, r => new Caller(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetFieldValue<string[]>(5), r.GetString(6), r.GetString(7)), ct, Token.Hash(token));
+        """, r => new Caller(r.GetGuid(0), r.GetGuid(1), r.GetString(2), r.GetString(3), r.GetString(4), r.GetFieldValue<string[]>(5), r.GetString(6), r.GetString(7), r.GetBoolean(8)), ct, Token.Hash(token));
 
     public async Task<object> TeamAsync(Caller caller, CancellationToken ct) => new
     {

@@ -137,6 +137,143 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
     }
 
     [Fact]
+    public async Task Clients_see_the_photos_of_what_is_for_sale()
+    {
+        static byte[] Jpeg(byte n) => [0xFF, 0xD8, 0xFF, 0xE0, n];
+        var owner = await Service.CompanyAsync("Galeria");
+        var visitor = Service.Visitor();
+        var project = await owner.ProjectAsync();
+        await owner.FloorAsync(project, 1);
+        await owner.NameAllAsync(project);
+        await owner.PriceAllAsync();
+        var homes = List(await owner.GetAsync($"projects/{project}"), "apartments").Select(a => a!["id"]!.GetValue<Guid>()).ToList();
+        async Task<Guid> Add(byte n, params Guid[] at)
+        {
+            using var answer = await owner.PhotoAsync($"projects/{project}", Jpeg(n), Jpeg((byte)(n + 100)), at);
+            Assert.True(answer.IsSuccessStatusCode, await answer.Content.ReadAsStringAsync());
+            return JsonNode.Parse(await answer.Content.ReadAsStringAsync())!["id"]!.GetValue<Guid>();
+        }
+
+        var building = await Add(1);
+        var first = await Add(2, homes[0], homes[1]);
+        var second = await Add(3, homes[0]);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PhotoAsync($"projects/{project}", "<svg/>"u8.ToArray(), null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.PhotoAsync($"projects/{project}", Jpeg(1), null, Guid.NewGuid())).StatusCode);
+
+        // Only the team sees them before the building is published, and never another company.
+        Assert.Equal(("image/jpeg", 102), await owner.FileAsync($"projects/{project}/photos/{first}/file?size=small") is var (type, bytes) ? (type, bytes[^1]) : default);
+        await visitor.RefusedAsync(HttpMethod.Get, $"public/photos/{first}");
+        var other = await Service.CompanyAsync("Fqinji");
+        await other.RefusedAsync(HttpMethod.Get, $"projects/{project}/photos/{first}/file");
+        await other.RefusedAsync(HttpMethod.Delete, $"projects/{project}/photos/{first}");
+        Assert.Equal(HttpStatusCode.NotFound, (await other.PhotoAsync($"projects/{project}", Jpeg(1), null)).StatusCode);
+
+        foreach (var stage in new[] { "review", "costing", "pricing", "published" })
+        {
+            await owner.MoveAsync(project, stage);
+        }
+
+        await owner.PutAsync($"projects/{project}/photos/order", new { ids = new[] { second, first, building } });
+        async Task<Guid[]> Seen(string path) => [.. List(await visitor.GetAsync($"public/companies/galeria/{path}"), "photos").Select(p => p!["id"]!.GetValue<Guid>())];
+        Assert.Equal([second, first, building], await Seen($"apartments/{homes[0]}"));
+        Assert.Equal([first, building], await Seen($"apartments/{homes[1]}"));
+        Assert.Equal([building], await Seen($"apartments/{homes[2]}"));
+        Assert.Equal([building], await Seen($"projects/{project}"));
+        Assert.Equal(building, List(await visitor.GetAsync("public/companies/galeria"), "projects")[0]!["photo"]!.GetValue<Guid>());
+        var listed = (await visitor.GetAsync("public/apartments")).AsArray().Where(a => homes.Contains(a!["id"]!.GetValue<Guid>())).ToDictionary(a => a!["id"]!.GetValue<Guid>(), a => (a!["photo"]?.GetValue<Guid>(), a["photos"]!.GetValue<int>()));
+        Assert.Equal((second, 3), listed[homes[0]]);
+        Assert.Equal((null, 1), listed[homes[2]]);
+        Assert.Equal(3, (await visitor.FileAsync($"public/photos/{second}")).Bytes[^1]);
+
+        // A sold home is somebody's: its own photos go, those of another with the same plan stay.
+        await owner.PutAsync($"projects/{project}/apartments/{homes[0]}/sale", new { status = "sold", price = 1 });
+        await visitor.RefusedAsync(HttpMethod.Get, $"public/photos/{second}");
+        await visitor.FileAsync($"public/photos/{first}");
+        await owner.PutAsync($"projects/{project}/photos/{first}", new { caption = "", apartmentIds = Array.Empty<Guid>() });
+        Assert.Equal([first, building], await Seen($"projects/{project}"));
+        await owner.DeleteAsync($"projects/{project}/photos/{first}");
+        Assert.Equal([building], await Seen($"apartments/{homes[1]}"));
+    }
+
+    [Fact]
+    public async Task A_client_reserves_an_apartment_and_the_company_confirms_it_once()
+    {
+        var owner = await Service.CompanyAsync("Rezervimi");
+        var project = await owner.PublishedAsync();
+        var home = List(await owner.GetAsync($"projects/{project}"), "apartments")[0]!["id"]!.GetValue<Guid>();
+        var visitor = Service.Visitor();
+        var ask = $"public/companies/rezervimi/apartments/{home}/requests";
+        async Task<string> Want(string kind) => (await visitor.PostAsync(ask, new { name = "Arta", contact = "044 111 222", kind }))!["token"]!.GetValue<string>();
+        await visitor.RefusedAsync(HttpMethod.Post, ask, new { name = "Arta", contact = "044 111 222", kind = "rent" });
+        await visitor.RefusedAsync(HttpMethod.Post, ask, new { name = "Arta", contact = "044 111 222", kind = "question" });
+        var (first, second) = (await Want("reserve"), await Want("buy"));
+
+        // The words are written for the client; nothing is kept until the company says so.
+        var asked = (await owner.GetAsync($"projects/{project}/requests")).AsArray();
+        Guid Id(string kind) => asked.First(q => q!["kind"]!.GetValue<string>() == kind)!["id"]!.GetValue<Guid>();
+        Assert.Equal("available", asked[0]!["apartmentStatus"]!.GetValue<string>());
+        Assert.Contains("rezervoj", (await visitor.GetAsync($"public/requests/{first}"))["messages"]![0]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
+
+        var at = $"projects/{project}/requests";
+        var other = await Service.CompanyAsync("Kureshtari");
+        await other.RefusedAsync(HttpMethod.Post, $"{at}/{Id("reserve")}/reservation", new { yes = true });
+        await owner.RefusedAsync(HttpMethod.Post, $"{at}/{Id("reserve")}/reservation", new { yes = true, until = "2001-01-01" });
+        await owner.PostAsync($"{at}/{Id("reserve")}/reservation", new { yes = true, until = "2999-01-31", message = "Ejani të hënën." });
+        var kept = List(await owner.GetAsync($"projects/{project}"), "apartments").Single(a => a!["id"]!.GetValue<Guid>() == home)!;
+        Assert.Equal(("reserved", "Arta, 044 111 222", "2999-01-31"), (kept["status"]!.GetValue<string>(), kept["buyer"]!.GetValue<string>(), kept["reservedUntil"]!.GetValue<string>()));
+        var told = (await visitor.GetAsync($"public/requests/{first}"))["request"]!;
+        Assert.Equal(("accepted", "2999-01-31"), (told["status"]!.GetValue<string>(), told["until"]!.GetValue<string>()));
+
+        // The second client can only be told no, and nobody new can reserve it.
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.RefusedAsync(HttpMethod.Post, $"{at}/{Id("buy")}/reservation", new { yes = true })).Status);
+        await owner.PostAsync($"{at}/{Id("buy")}/reservation", new { yes = false, message = "Sapo u rezervua." });
+        Assert.Equal("declined", (await visitor.GetAsync($"public/requests/{second}"))["request"]!["status"]!.GetValue<string>());
+        Assert.Equal(HttpStatusCode.Conflict, (await visitor.RefusedAsync(HttpMethod.Post, ask, new { name = "Beni", contact = "044 333 444", kind = "reserve" })).Status);
+    }
+
+    [Fact]
+    public async Task A_person_sells_their_own_home_and_nothing_else()
+    {
+        async Task<User> Person(string name)
+        {
+            var user = Service.Visitor();
+            await user.PostAsync("account/register", new { person = true, name, email = $"{name}@example.com", password = "fjalekalim1" });
+            return user;
+        }
+
+        static object Home(string status = "available", int level = 3) => new { title = "Banesë me ballkon", location = "Prishtinë", description = "", price = 82000, area = 71.5, bedrooms = 2, bathrooms = 1, level, floors = 6, contact = "044 555 666", status };
+        var (dona, other, visitor) = (await Person("dona"), await Person("genti"), Service.Visitor());
+        Assert.True((await dona.GetAsync("account/me"))["person"]!.GetValue<bool>());
+        await dona.RefusedAsync(HttpMethod.Post, "ads", Home(level: 9));
+        var ad = (await dona.PostAsync("ads", Home()))!["id"]!.GetValue<Guid>();
+        using var answer = await dona.PhotoAsync($"ads/{ad}", [0xFF, 0xD8, 0xFF, 1], null);
+        var photo = JsonNode.Parse(await answer.Content.ReadAsStringAsync())!["id"]!.GetValue<Guid>();
+
+        // The search shows it without the telephone, its own page with it.
+        var listed = (await visitor.GetAsync("public/ads")).AsArray().Single(a => a!["id"]!.GetValue<Guid>() == ad)!;
+        Assert.Equal((photo, "dona", true), (listed["photo"]!.GetValue<Guid>(), listed["seller"]!.GetValue<string>(), listed["contact"] is null));
+        Assert.Equal("044 555 666", (await visitor.GetAsync($"public/ads/{ad}"))["contact"]!.GetValue<string>());
+        await visitor.FileAsync($"public/photos/{photo}");
+
+        // Nobody else touches it; a person is no company, and a company posts no ads.
+        await other.RefusedAsync(HttpMethod.Put, $"ads/{ad}", Home());
+        await other.RefusedAsync(HttpMethod.Delete, $"ads/{ad}/photos/{photo}");
+        await other.RefusedAsync(HttpMethod.Get, $"ads/{ad}/photos/{photo}");
+        Assert.Equal(HttpStatusCode.Forbidden, (await dona.RefusedAsync(HttpMethod.Post, "projects", new { name = "Imja" })).Status);
+        await visitor.RefusedAsync(HttpMethod.Get, $"public/companies/{(await dona.GetAsync("account/me"))["slug"]}");
+        Assert.Equal(HttpStatusCode.Forbidden, (await (await Service.CompanyAsync("Shpallësi")).RefusedAsync(HttpMethod.Post, "ads", Home())).Status);
+
+        await dona.PutAsync($"ads/{ad}", Home("sold"));
+        Assert.Equal("", (await visitor.GetAsync($"public/ads/{ad}"))["contact"]!.GetValue<string>());
+        await dona.PutAsync($"ads/{ad}", Home("hidden"));
+        await visitor.RefusedAsync(HttpMethod.Get, $"public/ads/{ad}");
+        await visitor.RefusedAsync(HttpMethod.Get, $"public/photos/{photo}");
+        await dona.FileAsync($"ads/{ad}/photos/{photo}");
+        await dona.DeleteAsync($"ads/{ad}");
+        Assert.Empty((await dona.GetAsync("ads")).AsArray());
+    }
+
+    [Fact]
     public async Task One_company_reaches_nothing_of_another()
     {
         var owner = await Service.CompanyAsync("Pronarja");

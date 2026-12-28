@@ -43,7 +43,7 @@ public static class DefaultRoles
 }
 
 /// <summary>The signed-in user.</summary>
-public sealed record Caller(Guid UserId, Guid CompanyId, string Name, string Email, string Role, IReadOnlyList<string> Permissions, string CompanyName, string Slug)
+public sealed record Caller(Guid UserId, Guid CompanyId, string Name, string Email, string Role, IReadOnlyList<string> Permissions, string CompanyName, string Slug, bool Person = false)
 {
     public bool Has(string permission) => Permissions.Contains(permission);
 

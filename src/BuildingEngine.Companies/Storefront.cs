@@ -2,7 +2,10 @@ using System.Text.Json;
 
 namespace BuildingEngine.Companies;
 
-public sealed record ClientRequest(string? Name, string? Contact, string? Message, JsonElement? Layout, Guid? PackageId = null);
+public sealed record ClientRequest(string? Name, string? Contact, string? Message, JsonElement? Layout, Guid? PackageId = null, string? Kind = null);
+
+/// <summary>The company's word on a reservation: until when the apartment is kept, or no with the reason.</summary>
+public sealed record ReservationReply(bool Yes, DateOnly? Until, string? Message);
 
 public sealed record ClientReply(string? Message, string? Decision);
 
@@ -15,7 +18,7 @@ public sealed record TeamReply(string? Message, decimal? Price, Answer[]? Answer
 public sealed record ChosenPackage(Guid Id, string Name, decimal? Price);
 
 /// <summary>What anyone sees of a company: its published projects, and what they ask about an apartment.</summary>
-public sealed class Storefront(Db db, Projects projects, Packages packages, Catalog catalog, BuildingClient building)
+public sealed class Storefront(Db db, Projects projects, Packages packages, Catalog catalog, Photos photos, BuildingClient building)
 {
     private const int MaxLayout = 400_000;
 
@@ -28,7 +31,10 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
     /// <summary>Every published apartment of every company, for the search. A sold one stays, shaded.</summary>
     public async Task<object> SearchAsync(CancellationToken ct) => await db.ListAsync($"""
         SELECT a.id, a.code, a.status, CASE WHEN p.listing = 'sale' AND a.status = 'available' THEN a.price END, f.level, f.name, p.id, p.name, p.location, p.description, p.listing, p.lat, p.lng, c.name, c.slug,
-               (SELECT count(DISTINCT x.level) FROM floors x WHERE x.project_id = p.id), r.area, r.bedrooms, r.bathrooms
+               (SELECT count(DISTINCT x.level) FROM floors x WHERE x.project_id = p.id), r.area, r.bedrooms, r.bathrooms,
+               (SELECT ph.id FROM photos ph WHERE ph.project_id = p.id AND a.status <> 'sold' AND a.id = ANY (ph.apartment_ids) ORDER BY ph.position, ph.created_at LIMIT 1),
+               (SELECT count(*) FROM photos ph WHERE a.status <> 'sold' AND {Photos.Shows}),
+               (SELECT ph.id FROM photos ph WHERE ph.project_id = p.id AND cardinality(ph.apartment_ids) = 0 ORDER BY ph.position, ph.created_at LIMIT 1)
         FROM apartments a JOIN floors f ON f.id = a.floor_id JOIN projects p ON p.id = f.project_id JOIN companies c ON c.id = p.company_id
         CROSS JOIN LATERAL (SELECT COALESCE(sum((x->>'area')::double precision), 0) AS area, count(*) FILTER (WHERE x->>'type' = 'bedroom') AS bedrooms, count(*) FILTER (WHERE x->>'type' IN ('bathroom', 'toilet')) AS bathrooms
             FROM jsonb_array_elements(f.snapshot->'rooms') x WHERE (x->>'id')::integer = ANY (a.room_ids)) r
@@ -40,6 +46,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         ProjectId = r.GetGuid(6), Project = r.GetString(7), Location = r.GetString(8), Description = r.GetString(9), Listing = r.GetString(10),
         Lat = r.IsDBNull(11) ? (double?)null : r.GetDouble(11), Lng = r.IsDBNull(12) ? (double?)null : r.GetDouble(12), Company = r.GetString(13), Slug = r.GetString(14),
         Floors = r.GetInt64(15), Area = r.GetDouble(16), Bedrooms = r.GetInt64(17), Bathrooms = r.GetInt64(18),
+        Photo = r.IsDBNull(19) ? (Guid?)null : r.GetGuid(19), Photos = r.GetInt64(20), Cover = r.IsDBNull(21) ? (Guid?)null : r.GetGuid(21),
     }, ct);
 
     public async Task<object> CompanyAsync(string slug, CancellationToken ct)
@@ -57,12 +64,13 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
                        (SELECT count(*) FROM apartments a JOIN floors f ON f.id = a.floor_id WHERE f.project_id = p.id AND a.status <> 'hidden'),
                        (SELECT count(*) FROM apartments a JOIN floors f ON f.id = a.floor_id WHERE f.project_id = p.id AND a.status = 'available'),
                        (SELECT min(a.price) FROM apartments a JOIN floors f ON f.id = a.floor_id WHERE f.project_id = p.id AND a.status = 'available' AND p.listing = 'sale'),
-                       (SELECT count(*) FROM floors f WHERE f.project_id = p.id)
+                       (SELECT count(*) FROM floors f WHERE f.project_id = p.id),
+                       (SELECT ph.id FROM photos ph WHERE ph.project_id = p.id AND cardinality(ph.apartment_ids) = 0 ORDER BY ph.position, ph.created_at LIMIT 1)
                 FROM projects p WHERE p.company_id = $1 AND p.stage = 'published' ORDER BY p.created_at DESC
                 """, r => new
             {
                 Id = r.GetGuid(0), Name = r.GetString(1), Location = r.GetString(2), Description = r.GetString(3), Listing = r.GetString(4),
-                Apartments = r.GetInt64(5), Available = r.GetInt64(6), PriceFrom = r.Number(7), Floors = r.GetInt64(8), Units = units[r.GetGuid(0)],
+                Apartments = r.GetInt64(5), Available = r.GetInt64(6), PriceFrom = r.Number(7), Floors = r.GetInt64(8), Units = units[r.GetGuid(0)], Photo = r.IsDBNull(9) ? (Guid?)null : r.GetGuid(9),
             }, ct, company.Id),
         };
     }
@@ -78,6 +86,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         {
             company = new { company.Name, company.Slug },
             project = new { id, project.Name, project.Location, project.Description, project.Listing },
+            photos = await photos.OfBuildingAsync(id, ct),
             floors = floors.Where(f => f.Snapshot is not null).Select(f => new
             {
                 f.Id, f.Name, f.Level, f.Snapshot!.Height,
@@ -106,6 +115,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
             apartment = Public(home.Apartment, [home.Floor], home.Listing),
             model = home.Part.ToModel(),
             objects = await ObjectsAsync(company.Id, home.Part, ct),
+            photos = await photos.OfApartmentAsync(id, ct),
             inner = InnerWalls(home),
             packages = (await packages.OfferAsync(company.Id, home.Floor, home.Apartment, ct)).Select(p => new { p.Package.Id, p.Package.Name, p.Package.Description, price = home.Listing == "sale" ? p.Price : null }),
         };
@@ -136,7 +146,18 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         var home = await HomeAsync(company, apartmentId, ct);
         var name = Check.Text(request.Name, "emri juaj", 100);
         var contact = Check.Text(request.Contact, "telefoni ose emaili", 150);
-        var message = Check.Text(request.Message, "mesazhi", 3000);
+        var kind = request.Kind ?? "question";
+        if (kind is not ("question" or "reserve" or "buy"))
+        {
+            throw RefusedException.Invalid("Zgjidhni: pyetje, rezervim ose blerje.");
+        }
+
+        if (kind != "question" && (home.Listing != "sale" || home.Apartment.Status != "available"))
+        {
+            throw RefusedException.Conflict("Kjo banesë nuk është e lirë. Mund ta pyesni kompaninë.");
+        }
+
+        var message = kind == "question" || !string.IsNullOrWhiteSpace(request.Message) ? Check.Text(request.Message, "mesazhi", 3000) : kind == "buy" ? "Dua ta blej këtë banesë." : "Dua ta rezervoj këtë banesë.";
         Jsonb? layout = null;
         if (request.Layout is { ValueKind: JsonValueKind.Object } drawn)
         {
@@ -154,7 +175,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         var id = Guid.NewGuid();
         await db.TogetherAsync(
         [
-            ("INSERT INTO requests (id, apartment_id, token_hash, name, contact, layout, package) VALUES ($1, $2, $3, $4, $5, $6, $7)", [id, apartmentId, Token.Hash(token), name, contact, layout, package]),
+            ("INSERT INTO requests (id, apartment_id, token_hash, name, contact, layout, package, kind) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)", [id, apartmentId, Token.Hash(token), name, contact, layout, package, kind]),
             ("INSERT INTO messages (request_id, author, from_team, text) VALUES ($1, $2, false, $3)", [id, name, message]),
         ], ct);
         return token;
@@ -164,12 +185,12 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
     public async Task<object> FollowAsync(string token, CancellationToken ct)
     {
         var request = await db.FirstAsync("""
-            SELECT q.id, q.name, q.status, q.price, a.code, p.name, c.name, c.slug, a.id, a.status, q.answers, q.days, q.package FROM requests q JOIN apartments a ON a.id = q.apartment_id
+            SELECT q.id, q.name, q.status, q.price, a.code, p.name, c.name, c.slug, a.id, a.status, q.answers, q.days, q.package, q.kind, CASE WHEN q.kind <> 'question' AND q.status = 'accepted' THEN a.reserved_until END FROM requests q JOIN apartments a ON a.id = q.apartment_id
             JOIN floors f ON f.id = a.floor_id JOIN projects p ON p.id = f.project_id JOIN companies c ON c.id = p.company_id WHERE q.token_hash = $1
             """, r => new
         {
             Id = r.GetGuid(0), Name = r.GetString(1), Status = r.GetString(2), Price = r.Number(3), Apartment = r.GetString(4), Project = r.GetString(5), Company = r.GetString(6), Slug = r.GetString(7),
-            ApartmentId = r.GetGuid(8), ApartmentStatus = r.GetString(9), Answers = r.Json<Answer[]>(10), Days = r.IsDBNull(11) ? (int?)null : r.GetInt32(11), Package = r.Json<ChosenPackage>(12),
+            ApartmentId = r.GetGuid(8), ApartmentStatus = r.GetString(9), Answers = r.Json<Answer[]>(10), Days = r.IsDBNull(11) ? (int?)null : r.GetInt32(11), Package = r.Json<ChosenPackage>(12), Kind = r.GetString(13), Until = r.IsDBNull(14) ? (DateOnly?)null : r.GetFieldValue<DateOnly>(14),
         }, ct, Token.Hash(token)) ?? throw RefusedException.Missing("Kërkesa");
         return new { request, messages = await MessagesAsync(request.Id, ct) };
     }
@@ -184,7 +205,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
                 throw RefusedException.Invalid("Pranoni ose refuzoni.");
             }
 
-            if (await db.ExecuteAsync("UPDATE requests SET status = $2 WHERE token_hash = $1 AND status = 'answered' AND price IS NOT NULL", ct, hash, decision) == 0)
+            if (await db.ExecuteAsync("UPDATE requests SET status = $2 WHERE token_hash = $1 AND kind = 'question' AND status = 'answered' AND price IS NOT NULL", ct, hash, decision) == 0)
             {
                 throw RefusedException.Conflict("Kompania ende nuk ka dhënë çmim për këtë kërkesë.");
             }
@@ -221,7 +242,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         }
 
         var requests = await db.ListAsync("""
-            SELECT q.id, q.name, q.contact, q.status, q.price, q.created_at, a.id, a.code, q.layout, f.id, p.id, p.name, q.answers, q.days, q.package FROM requests q
+            SELECT q.id, q.name, q.contact, q.status, q.price, q.created_at, a.id, a.code, q.layout, f.id, p.id, p.name, q.answers, q.days, q.package, q.kind, a.status FROM requests q
             JOIN apartments a ON a.id = q.apartment_id JOIN floors f ON f.id = a.floor_id JOIN projects p ON p.id = f.project_id
             WHERE p.company_id = $1 AND ($2::uuid IS NULL OR p.id = $2) AND ($4 OR EXISTS (SELECT 1 FROM members m WHERE m.project_id = p.id AND m.user_id = $3))
             ORDER BY q.status = 'new' DESC, q.created_at DESC LIMIT 300
@@ -229,7 +250,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         {
             Id = r.GetGuid(0), Name = r.GetString(1), Contact = r.GetString(2), Status = r.GetString(3), Price = r.Number(4), CreatedAt = r.Time(5), ApartmentId = r.GetGuid(6), Apartment = r.GetString(7),
             Layout = r.IsDBNull(8) ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(r.GetString(8)), FloorId = r.GetGuid(9),
-            ProjectId = r.GetGuid(10), Project = r.GetString(11), Answers = r.Json<Answer[]>(12), Days = r.IsDBNull(13) ? (int?)null : r.GetInt32(13), Package = r.Json<ChosenPackage>(14),
+            ProjectId = r.GetGuid(10), Project = r.GetString(11), Answers = r.Json<Answer[]>(12), Days = r.IsDBNull(13) ? (int?)null : r.GetInt32(13), Package = r.Json<ChosenPackage>(14), Kind = r.GetString(15), ApartmentStatus = r.GetString(16),
         }, ct, caller.CompanyId, projectId, caller.UserId, caller.Has(Can.AllProjects));
         var plans = new Dictionary<Guid, (List<Floor> Floors, List<Apartment> Apartments)>();
         foreach (var id in requests.Where(q => q.Layout is not null).Select(q => q.ProjectId).Distinct())
@@ -241,10 +262,48 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         foreach (var q in requests)
         {
             var before = q.Layout is null ? null : plans[q.ProjectId].Floors.First(f => f.Id == q.FloorId).Snapshot?.Cut(plans[q.ProjectId].Apartments.First(a => a.Id == q.ApartmentId).RoomIds).ToModel();
-            answers.Add(new { q.Id, q.Name, q.Contact, q.Status, q.Price, q.CreatedAt, q.ApartmentId, q.Apartment, q.ProjectId, q.Project, q.Layout, q.Answers, q.Days, q.Package, before, messages = await MessagesAsync(q.Id, ct) });
+            answers.Add(new { q.Id, q.Name, q.Contact, q.Status, q.Price, q.CreatedAt, q.ApartmentId, q.Apartment, q.ProjectId, q.Project, q.Layout, q.Answers, q.Days, q.Package, q.Kind, q.ApartmentStatus, before, messages = await MessagesAsync(q.Id, ct) });
         }
 
         return answers;
+    }
+
+    /// <summary>
+    /// Says yes or no to a client who wants an apartment. Yes keeps it for them, and works only while it is free: of two
+    /// clients the first confirmed has it. The sale itself is entered with the prices.
+    /// </summary>
+    public async Task ReserveAsync(Caller caller, Guid projectId, Guid requestId, ReservationReply reply, CancellationToken ct)
+    {
+        caller.Require(Can.AnswerRequests);
+        caller.Require(Can.EditPrices);
+        await projects.FindAsync(caller, projectId, ct);
+        var message = reply.Yes ? Check.Optional(reply.Message, "mesazhi", 3000) : Check.Text(reply.Message, "arsyeja", 3000);
+        if (reply.Yes && reply.Until is { } until && until < DateOnly.FromDateTime(DateTime.UtcNow))
+        {
+            throw RefusedException.Invalid("Data e rezervimit ka kaluar.");
+        }
+
+        // One statement, so that the apartment and the request change together.
+        var changed = await db.ListAsync(reply.Yes
+            ? """
+              WITH wanted AS (SELECT q.id, q.apartment_id, left(q.name || ', ' || q.contact, 200) AS buyer FROM requests q JOIN apartments a ON a.id = q.apartment_id JOIN floors f ON f.id = a.floor_id
+                              WHERE q.id = $1 AND f.project_id = $2 AND q.kind <> 'question' AND q.status IN ('new', 'answered')),
+                   kept AS (UPDATE apartments a SET status = 'reserved', buyer = w.buyer, reserved_until = $3::date FROM wanted w WHERE a.id = w.apartment_id AND a.status = 'available' RETURNING a.id)
+              UPDATE requests q SET status = 'accepted' FROM wanted w, kept k WHERE q.id = w.id AND k.id = w.apartment_id RETURNING q.id
+              """
+            : """
+              UPDATE requests q SET status = 'declined' FROM apartments a JOIN floors f ON f.id = a.floor_id
+              WHERE q.id = $1 AND a.id = q.apartment_id AND f.project_id = $2 AND q.kind <> 'question' AND q.status IN ('new', 'answered') AND $3::date IS NULL RETURNING q.id
+              """, r => r.GetGuid(0), ct, requestId, projectId, reply.Yes ? reply.Until : null);
+        if (changed.Count == 0)
+        {
+            throw RefusedException.Conflict("Banesa nuk është më e lirë, ose kërkesa është mbyllur.");
+        }
+
+        if (message.Length > 0)
+        {
+            await db.ExecuteAsync("INSERT INTO messages (request_id, author, from_team, text) VALUES ($1, $2, true, $3)", ct, requestId, caller.Name, message);
+        }
     }
 
     public async Task AnswerAsync(Caller caller, Guid projectId, Guid requestId, TeamReply reply, CancellationToken ct)
@@ -298,7 +357,7 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
         r => (object)new { Author = r.GetString(0), FromTeam = r.GetBoolean(1), Text = r.GetString(2), At = r.Time(3) }, ct, requestId);
 
     private async Task<Company> FindAsync(string slug, CancellationToken ct) =>
-        await db.FirstAsync("SELECT id, name, slug FROM companies WHERE lower(slug) = lower($1)", r => new Company(r.GetGuid(0), r.GetString(1), r.GetString(2)), ct, slug) ?? throw RefusedException.Missing("Kompania");
+        await db.FirstAsync("SELECT id, name, slug FROM companies WHERE lower(slug) = lower($1) AND NOT person", r => new Company(r.GetGuid(0), r.GetString(1), r.GetString(2)), ct, slug) ?? throw RefusedException.Missing("Kompania");
 
     /// <summary>A published apartment that is not sold or hidden.</summary>
     private async Task<Home> HomeAsync(Company company, Guid id, CancellationToken ct)
