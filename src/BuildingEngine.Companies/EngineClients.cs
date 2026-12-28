@@ -8,11 +8,11 @@ namespace BuildingEngine.Companies;
 /// <summary>The Platform, which reads the plans. It has no sign-in of its own: only this service may reach it.</summary>
 public sealed class PlatformClient(HttpClient http)
 {
-    public async Task<JsonElement> UploadAsync(IFormFile file, string? scale, int page, IReadOnlyDictionary<string, string> symbols, CancellationToken ct)
+    public async Task<JsonElement> UploadAsync(IFormFile file, string? scale, int page, IReadOnlyDictionary<string, string> symbols, CancellationToken ct, double? areaM2 = null, double? widthM = null)
     {
         await using var stream = file.OpenReadStream();
         using var content = new StreamContent(stream);
-        content.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         using var form = new MultipartFormDataContent { { content, "file", file.FileName }, { new StringContent(page.ToString(System.Globalization.CultureInfo.InvariantCulture)), "page" } };
         if (symbols.Count > 0)
         {
@@ -22,6 +22,14 @@ public sealed class PlatformClient(HttpClient http)
         if (!string.IsNullOrWhiteSpace(scale))
         {
             form.Add(new StringContent(scale.Trim()), "scale");
+        }
+
+        foreach (var (name, value) in new[] { ("areaM2", areaM2), ("widthM", widthM) })
+        {
+            if (value is { } given)
+            {
+                form.Add(new StringContent(given.ToString(System.Globalization.CultureInfo.InvariantCulture)), name);
+            }
         }
 
         using var response = await http.PostAsync(new Uri("api/v1/plans", UriKind.Relative), form, ct);
@@ -68,12 +76,22 @@ public sealed class PlatformClient(HttpClient http)
         await response.Content.CopyToAsync(context.Response.Body, ct);
     }
 
+    /// <summary>What the Documents service says of a picture it cannot use, as people here read it.</summary>
+    private static readonly (string Said, string Shown)[] PictureProblems =
+    [
+        ("No walls were found", "në foto nuk u gjetën mure. Fotoja duhet ta tregojë planin drejt nga lart, me muret e mbushura me një ngjyrë të errët ose gri."),
+        ("A picture has no scale", "për një foto jepni sipërfaqen e përgjithshme ose gjerësinë e planit."),
+        ("The area has to be", "sipërfaqja duhet të jetë nga 10 deri në 5000 m² dhe gjerësia nga 2 deri në 200 m."),
+        ("The picture ", "fotoja është tepër e madhe ose nuk lexohet."),
+    ];
+
     private static string Detail(string problem)
     {
         try
         {
             using var json = JsonDocument.Parse(problem);
-            return json.RootElement.TryGetProperty("detail", out var d) ? d.GetString() ?? "" : "";
+            var detail = json.RootElement.TryGetProperty("detail", out var d) ? d.GetString() ?? "" : "";
+            return PictureProblems.FirstOrDefault(p => detail.Contains(p.Said, StringComparison.Ordinal)).Shown ?? detail;
         }
         catch (JsonException)
         {
