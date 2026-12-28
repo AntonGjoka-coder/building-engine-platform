@@ -415,6 +415,8 @@ public sealed class Storefront(Db db, Projects projects, Packages packages, Cata
             && List(layout, "rooms", 200, r => r.ValueKind == JsonValueKind.Object && Is(r, "id", 0, int.MaxValue) && Word(r, "floor") && Word(r, "paint"))
             && List(layout, "furniture", 200, f => f.ValueKind == JsonValueKind.Object && Is(f, "x", -10_000, 10_000) && Is(f, "y", -10_000, 10_000) && Is(f, "rotation", -360, 360)
                 && f.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString()!.Length <= 30)
+            && List(layout, "fixtures", 500, f => f.ValueKind == JsonValueKind.Object && Is(f, "id", 0, int.MaxValue) && Is(f, "x", -10_000, 10_000) && Is(f, "y", -10_000, 10_000) && Is(f, "rotation", -720, 720)
+                && f.TryGetProperty("gone", out var gone) && gone.ValueKind is JsonValueKind.True or JsonValueKind.False)
             && layout.TryGetProperty("walls", out var walls) && walls.ValueKind == JsonValueKind.Array && walls.GetArrayLength() <= 500
             && walls.EnumerateArray().All(w => w.ValueKind == JsonValueKind.Object && At(w, "start") && At(w, "end") && Is(w, "thickness", 0.01, 2)
                 && w.TryGetProperty("openings", out var o) && o.ValueKind == JsonValueKind.Array && o.GetArrayLength() <= 50

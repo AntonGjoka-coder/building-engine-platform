@@ -532,7 +532,7 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
         Assert.Equal("application/pdf", (await visitor.FileAsync($"public/companies/Paketat/apartments/{id}/sheet.pdf?page=/Paketat")).Type);
 
         var walls = home["model"]!["floors"]![0]!["walls"]!.AsArray().Select(w => new { id = w!["id"]!.GetValue<int>(), start = w["start"], end = w["end"], thickness = w["thickness"], openings = Array.Empty<object>() });
-        object Layout(string floor) => new { walls, windows = Array.Empty<int>(), rooms = new[] { new { id = 1, floor, paint = "sage" } }, furniture = new[] { new { type = "sofa", x = 1.5, y = 2.5, rotation = 90 } } };
+        object Layout(string floor) => new { walls, windows = Array.Empty<int>(), rooms = new[] { new { id = 1, floor, paint = "sage" } }, furniture = new[] { new { type = "sofa", x = 1.5, y = 2.5, rotation = 90 } }, fixtures = new[] { new { id = 1, x = 1.5, y = 2.5, rotation = 90, gone = false } } };
         var ask = $"public/companies/Paketat/apartments/{id}/requests";
         await visitor.RefusedAsync(HttpMethod.Post, ask, new { name = "Arta", contact = "044", message = "A bëhet kështu?", layout = Layout(new string('x', 40)) });
         var token = (await visitor.PostAsync(ask, new { name = "Arta", contact = "044", message = "A bëhet kështu?", layout = Layout("dark"), packageId = plus["id"]!.GetValue<Guid>() }))!["token"]!.GetValue<string>();
