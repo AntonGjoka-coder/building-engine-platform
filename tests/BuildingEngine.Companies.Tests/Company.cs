@@ -138,8 +138,8 @@ public sealed class User(HttpClient http)
         return await http.PutAsync(new Uri($"api/v1/{path}", UriKind.Relative), form);
     }
 
-    /// <summary>Sends a picture, for these apartments or the whole building.</summary>
-    public async Task<HttpResponseMessage> PhotoAsync(Guid project, byte[] file, byte[]? small, params Guid[] apartments)
+    /// <summary>Sends a picture to a project, for these apartments or the whole building, or to an ad.</summary>
+    public async Task<HttpResponseMessage> PhotoAsync(string of, byte[] file, byte[]? small, params Guid[] apartments)
     {
         using var form = new MultipartFormDataContent { { new ByteArrayContent(file), "file", "foto.jpg" }, { new StringContent("Salloni"), "caption" } };
         if (small is not null)
@@ -152,7 +152,7 @@ public sealed class User(HttpClient http)
             form.Add(new StringContent(a.ToString()), "apartmentIds");
         }
 
-        return await http.PostAsync(new Uri($"api/v1/projects/{project}/photos", UriKind.Relative), form);
+        return await http.PostAsync(new Uri($"api/v1/{of}/photos", UriKind.Relative), form);
     }
 
     /// <summary>Confirms every drawing the reading was not sure of or did not know.</summary>

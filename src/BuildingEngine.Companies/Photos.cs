@@ -28,18 +28,13 @@ public sealed class Photos(Db db, Projects projects)
     public async Task<Guid> AddAsync(Caller caller, Guid projectId, byte[] file, byte[] small, PhotoRequest request, CancellationToken ct)
     {
         await ForEditAsync(caller, projectId, ct);
-        var type = TypeOf(file) ?? throw RefusedException.Invalid("Fotoja duhet të jetë JPG, PNG ose WebP.");
-        if (file.Length > MaxBytes || small.Length > MaxBytes)
-        {
-            throw RefusedException.Invalid($"Fotoja është më e madhe se {MaxBytes / 1024 / 1024} MB.");
-        }
-
+        var (type, smallType) = (Type(file), Type(small));
         var apartments = await ApartmentsAsync(projectId, request.ApartmentIds, ct);
         var id = Guid.NewGuid();
         var added = await db.ExecuteAsync($"""
             INSERT INTO photos (id, project_id, apartment_ids, caption, type, file, small_type, small, position)
             SELECT $1, $2, $3, $4, $5, $6, $7, $8, COALESCE(max(position), 0) + 1 FROM photos WHERE project_id = $2 HAVING count(*) < {MostInProject}
-            """, ct, id, projectId, apartments, Check.Optional(request.Caption, "përshkrimi", 200), type, file, TypeOf(small) ?? throw RefusedException.Invalid("Fotoja duhet të jetë JPG, PNG ose WebP."), small);
+            """, ct, id, projectId, apartments, Check.Optional(request.Caption, "përshkrimi", 200), type, file, smallType, small);
         return added == 1 ? id : throw RefusedException.Conflict($"Një projekt mban deri {MostInProject} foto.");
     }
 
@@ -70,10 +65,10 @@ public sealed class Photos(Db db, Projects projects)
         return await ReadAsync("ph.project_id = $2", small, ct, id, projectId);
     }
 
-    /// <summary>The picture for anyone: only while its building is published, and not when all its apartments are sold or hidden.</summary>
+    /// <summary>The picture for anyone: only while its building is published, and not when all its apartments are sold or hidden; or while its ad stands.</summary>
     public Task<(byte[] Bytes, string Type)> PublicFileAsync(Guid id, bool small, CancellationToken ct) => ReadAsync("""
-        EXISTS (SELECT 1 FROM projects p WHERE p.id = ph.project_id AND p.stage = 'published')
-        AND (cardinality(ph.apartment_ids) = 0 OR EXISTS (SELECT 1 FROM apartments a WHERE a.id = ANY (ph.apartment_ids) AND a.status IN ('available', 'reserved')))
+        (EXISTS (SELECT 1 FROM ads d WHERE d.id = ph.ad_id AND d.status <> 'hidden') OR EXISTS (SELECT 1 FROM projects p WHERE p.id = ph.project_id AND p.stage = 'published')
+        AND (cardinality(ph.apartment_ids) = 0 OR EXISTS (SELECT 1 FROM apartments a WHERE a.id = ANY (ph.apartment_ids) AND a.status IN ('available', 'reserved'))))
         """, small, ct, id);
 
     /// <summary>What clients see of an apartment.</summary>
@@ -114,6 +109,8 @@ public sealed class Photos(Db db, Projects projects)
             throw RefusedException.Missing("Fotoja");
         }
     }
+
+    public static string Type(byte[] file) => TypeOf(file) ?? throw RefusedException.Invalid("Fotoja duhet të jetë JPG, PNG ose WebP.");
 
     /// <summary>What the file is by its first bytes; its name and what the browser says of it are not trusted.</summary>
     private static string? TypeOf(ReadOnlySpan<byte> file) =>

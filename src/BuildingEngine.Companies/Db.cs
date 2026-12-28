@@ -170,6 +170,30 @@ public sealed class Db(NpgsqlDataSource source, IConfiguration configuration)
             position      integer NOT NULL,
             created_at    timestamptz NOT NULL DEFAULT now()
         );
+        -- A person without a company is kept as one of their own, with a role that may do nothing of a company's.
+        ALTER TABLE companies ADD COLUMN IF NOT EXISTS person boolean NOT NULL DEFAULT false;
+        CREATE TABLE IF NOT EXISTS ads (
+            id          uuid PRIMARY KEY,
+            company_id  uuid NOT NULL REFERENCES companies ON DELETE CASCADE,
+            title       text NOT NULL,
+            location    text NOT NULL,
+            description text NOT NULL DEFAULT '',
+            price       numeric(14, 2) CHECK (price >= 0),
+            area        double precision NOT NULL,
+            bedrooms    integer NOT NULL,
+            bathrooms   integer NOT NULL,
+            level       integer NOT NULL,
+            floors      integer NOT NULL,
+            contact     text NOT NULL,
+            status      text NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'reserved', 'sold', 'hidden')),
+            lat         double precision,
+            lng         double precision,
+            created_at  timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS ads_company ON ads (company_id);
+        ALTER TABLE photos ADD COLUMN IF NOT EXISTS ad_id uuid REFERENCES ads ON DELETE CASCADE, ALTER COLUMN project_id DROP NOT NULL;
+        CREATE INDEX IF NOT EXISTS photos_ad ON photos (ad_id);
+        ALTER TABLE requests ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'question' CHECK (kind IN ('question', 'reserve', 'buy'));
         CREATE INDEX IF NOT EXISTS photos_project ON photos (project_id);
         ALTER TABLE projects ADD COLUMN IF NOT EXISTS overhead numeric(5, 2) NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS contingency numeric(5, 2) NOT NULL DEFAULT 0,
             ADD COLUMN IF NOT EXISTS vat numeric(5, 2) NOT NULL DEFAULT 18, ADD COLUMN IF NOT EXISTS lat double precision, ADD COLUMN IF NOT EXISTS lng double precision;

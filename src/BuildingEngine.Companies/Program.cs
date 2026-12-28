@@ -15,6 +15,7 @@ builder.Services.AddScoped<Accounts>();
 builder.Services.AddScoped<Catalog>();
 builder.Services.AddScoped<Projects>();
 builder.Services.AddScoped<Packages>();
+builder.Services.AddScoped<Ads>();
 builder.Services.AddScoped<Photos>();
 builder.Services.AddScoped<Storefront>();
 builder.Services.AddHttpClient<PlatformClient>(c =>
@@ -88,6 +89,8 @@ account.MapPost("/sign-out", async (Accounts accounts, HttpContext context, Canc
 
 var open = api.MapGroup("/public");
 open.MapGet("/apartments", (Storefront store, CancellationToken ct) => store.SearchAsync(ct));
+open.MapGet("/ads", (Ads ads, CancellationToken ct) => ads.SearchAsync(ct));
+open.MapGet("/ads/{id:guid}", (Guid id, Ads ads, CancellationToken ct) => ads.OneAsync(id, ct));
 open.MapGet("/companies/{slug}", (string slug, Storefront store, CancellationToken ct) => store.CompanyAsync(slug, ct));
 open.MapGet("/companies/{slug}/projects/{id:guid}", (string slug, Guid id, Storefront store, CancellationToken ct) => store.ProjectAsync(slug, id, ct));
 open.MapGet("/companies/{slug}/apartments/{id:guid}", (string slug, Guid id, Storefront store, CancellationToken ct) => store.ApartmentAsync(slug, id, ct));
@@ -131,6 +134,21 @@ team.MapPost("/team/users/{id:guid}/invitation", async (Guid id, HttpContext c, 
 team.MapPut("/team/users/{id:guid}", (Guid id, UserRequest r, HttpContext c, Accounts accounts, CancellationToken ct) => Done(accounts.ChangeUserAsync(Me(c), id, r, ct)));
 team.MapPost("/team/roles", (RoleRequest r, HttpContext c, Accounts accounts, CancellationToken ct) => Done(accounts.SaveRoleAsync(Me(c), null, r, ct)));
 team.MapPut("/team/roles/{id:guid}", (Guid id, RoleRequest r, HttpContext c, Accounts accounts, CancellationToken ct) => Done(accounts.SaveRoleAsync(Me(c), id, r, ct)));
+
+// ---- Homes people sell themselves ----
+var own = team.MapGroup("/ads");
+own.MapGet("", (HttpContext c, Ads ads, CancellationToken ct) => ads.MineAsync(Me(c), ct));
+own.MapPost("", async (AdRequest r, HttpContext c, Ads ads, CancellationToken ct) => new { id = await ads.SaveAsync(Me(c), null, r, ct) });
+own.MapPut("/{id:guid}", (Guid id, AdRequest r, HttpContext c, Ads ads, CancellationToken ct) => Done(ads.SaveAsync(Me(c), id, r, ct)));
+own.MapDelete("/{id:guid}", (Guid id, HttpContext c, Ads ads, CancellationToken ct) => Done(ads.RemoveAsync(Me(c), id, ct)));
+own.MapPost("/{id:guid}/photos", async (Guid id, IFormFile file, IFormFile? small, HttpContext c, Ads ads, CancellationToken ct) =>
+{
+    var bytes = await BytesAsync(file, Photos.MaxBytes, "Skedari i fotos", ct);
+    return new { id = await ads.AddPhotoAsync(Me(c), id, bytes, small is null ? bytes : await BytesAsync(small, Photos.MaxBytes, "Skedari i fotos", ct), ct) };
+}).DisableAntiforgery();
+own.MapGet("/{id:guid}/photos/{photoId:guid}", async (Guid id, Guid photoId, HttpContext c, Ads ads, CancellationToken ct) => Picture(c, await ads.PhotoAsync(Me(c), id, photoId, ct), "private"));
+own.MapPost("/{id:guid}/photos/{photoId:guid}/first", (Guid id, Guid photoId, HttpContext c, Ads ads, CancellationToken ct) => Done(ads.FirstPhotoAsync(Me(c), id, photoId, ct)));
+own.MapDelete("/{id:guid}/photos/{photoId:guid}", (Guid id, Guid photoId, HttpContext c, Ads ads, CancellationToken ct) => Done(ads.RemovePhotoAsync(Me(c), id, photoId, ct)));
 
 team.MapGet("/catalog", (HttpContext c, Catalog catalog, CancellationToken ct) => catalog.ItemsAsync(Me(c).CompanyId, ct));
 team.MapPost("/catalog", (ItemRequest r, HttpContext c, Catalog catalog, CancellationToken ct) => catalog.SaveAsync(Me(c), null, r, ct));
@@ -191,6 +209,7 @@ one.MapPut("/photos/{photoId:guid}", (Guid id, Guid photoId, PhotoRequest r, Htt
 one.MapDelete("/photos/{photoId:guid}", (Guid id, Guid photoId, HttpContext c, Photos photos, CancellationToken ct) => Done(photos.RemoveAsync(Me(c), id, photoId, ct)));
 one.MapGet("/photos/{photoId:guid}/file", async (Guid id, Guid photoId, string? size, HttpContext c, Photos photos, CancellationToken ct) => Picture(c, await photos.FileAsync(Me(c), id, photoId, size == "small", ct), "private"));
 one.MapGet("/requests", (Guid id, HttpContext c, Storefront store, CancellationToken ct) => store.RequestsAsync(Me(c), id, ct));
+one.MapPost("/requests/{requestId:guid}/reservation", (Guid id, Guid requestId, ReservationReply r, HttpContext c, Storefront store, CancellationToken ct) => Done(store.ReserveAsync(Me(c), id, requestId, r, ct)));
 one.MapPost("/requests/{requestId:guid}/answer", (Guid id, Guid requestId, TeamReply r, HttpContext c, Storefront store, CancellationToken ct) => Done(store.AnswerAsync(Me(c), id, requestId, r, ct)));
 
 // ---- The editor's calls to the Platform, each checked against the caller's projects ----
