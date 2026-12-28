@@ -42,6 +42,30 @@ public sealed class CompaniesTests(TestDatabase database) : IClassFixture<TestDa
     }
 
     [Fact]
+    public async Task A_company_from_before_gets_the_new_fixtures_once_and_keeps_its_own_symbols()
+    {
+        var owner = await Service.CompanyAsync("E hershme");
+        await using (var connection = new Npgsql.NpgsqlConnection(database.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = new Npgsql.NpgsqlCommand("DELETE FROM catalog WHERE match IN ('urinal', 'corner_shower'); UPDATE catalog SET symbol = 'PIS' WHERE match = 'toilet'", connection);
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var before = (await owner.GetAsync("catalog")).AsArray().Count;
+        for (var start = 0; start < 2; start++)
+        {
+            using var again = new Service(database, engine);
+            await again.Visitor().RefusedAsync(HttpMethod.Get, "account/me");
+        }
+
+        var items = (await owner.GetAsync("catalog")).AsArray();
+        Assert.Equal(before + 2, items.Count);
+        var urinal = Assert.Single(items, i => i!["match"]!.GetValue<string>() == "urinal")!;
+        Assert.Equal(("Pisoar", "", null), (urinal["name"]!.GetValue<string>(), urinal["symbol"]!.GetValue<string>(), urinal["price"]?.GetValue<decimal?>()));
+    }
+
+    [Fact]
     public async Task One_company_reaches_nothing_of_another()
     {
         var owner = await Service.CompanyAsync("Pronarja");

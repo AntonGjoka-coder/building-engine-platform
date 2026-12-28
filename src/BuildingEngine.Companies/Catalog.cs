@@ -108,49 +108,87 @@ public sealed class Catalog(Db db)
     /// concrete and rebar: those come from the company and its structural engineer. Household appliances are known but
     /// not counted until the company says it supplies them.
     /// </summary>
-    internal static IEnumerable<(string Sql, object?[] Args)> Seed(Guid companyId)
-    {
-        (string Category, string Name, string Symbol, string Unit, string Basis, string Match, decimal? Norm, bool Active)[] items =
-        [
-            ("Konstruksioni", "Beton për pllaka, shtylla e trarë", "", "m³", Basis.GrossArea, "", null, true),
-            ("Konstruksioni", "Shufra metalike (armaturë)", "", "kg", Basis.GrossArea, "", null, true),
-            ("Konstruksioni", "Kallëpe (punë dhe material)", "", "m²", Basis.GrossArea, "", null, true),
-            ("Muret", "Blloka për mure", "", "m³", Basis.WallVolume, "", 1, true),
-            ("Muret", "Punë muratori", "", "m²", Basis.WallArea, "", 1, true),
-            ("Muret", "Suvatim", "", "m²", Basis.WallFinish, "", 1, true),
-            ("Përfundimet", "Ngjyrosje e mureve", "", "m²", Basis.WallFinish, "dry", 1, true),
-            ("Përfundimet", "Pllaka muri në banjo", "", "m²", Basis.WallFinish, "wet", 1, true),
-            ("Përfundimet", "Estrih", "", "m²", Basis.FloorArea, "", 1, true),
-            ("Përfundimet", "Parket / laminat", "", "m²", Basis.FloorArea, "dry", 1, true),
-            ("Përfundimet", "Pllaka dyshemeje në banjo", "", "m²", Basis.FloorArea, "wet", 1, true),
-            ("Përfundimet", "Ngjyrosje e tavanit", "", "m²", Basis.CeilingArea, "", 1, true),
-            ("Dyer dhe dritare", "Derë", "", "copë", Basis.Door, "", 1, true),
-            ("Dyer dhe dritare", "Dritare (me montim)", "", "m²", Basis.WindowArea, "", 1, true),
-            ("Sanitare", "WC (tualet)", "WC", "copë", Basis.Fixture, "toilet", 1, true),
-            ("Sanitare", "Lavaman", "LAV", "copë", Basis.Fixture, "washbasin", 1, true),
-            ("Sanitare", "Dush", "DUSH", "copë", Basis.Fixture, "shower", 1, true),
-            ("Sanitare", "Vaskë", "VASK", "copë", Basis.Fixture, "bathtub", 1, true),
-            ("Sanitare", "Bide", "BIDE", "copë", Basis.Fixture, "bidet", 1, true),
-            ("Sanitare", "Bojler", "BOJ", "copë", Basis.Fixture, "water_heater", 1, true),
-            ("Kuzhina", "Banak kuzhine", "BK", "copë", Basis.Fixture, "kitchen_counter", 1, true),
-            ("Kuzhina", "Lavapjatë", "LP", "copë", Basis.Fixture, "kitchen_sink", 1, true),
-            ("Elektrike", "Pikë ndriçimi", "", "copë", Basis.Fixture, "light", 1, true),
-            ("Elektrike", "Prizë", "", "copë", Basis.Fixture, "socket", 1, true),
-            ("Elektrike", "Çelës drite", "", "copë", Basis.Fixture, "switch", 1, true),
-            ("Elektrike", "Kuadër elektrik", "KE", "copë", Basis.Fixture, "electrical_panel", 1, true),
-            ("Ngrohja", "Radiator", "RAD", "copë", Basis.Fixture, "radiator", 1, true),
-            ("Ngrohja", "Kondicioner", "AC", "copë", Basis.Fixture, "air_conditioner", 1, true),
-            ("Ngrohja", "Kaldajë", "KAL", "copë", Basis.Fixture, "boiler", 1, true),
-            ("Pajisje shtëpiake", "Sobë / pianurë", "", "copë", Basis.Fixture, "stove", 1, false),
-            ("Pajisje shtëpiake", "Furrë", "", "copë", Basis.Fixture, "oven", 1, false),
-            ("Pajisje shtëpiake", "Frigorifer", "FRIGO", "copë", Basis.Fixture, "fridge", 1, false),
-            ("Pajisje shtëpiake", "Pjatalarëse", "PL", "copë", Basis.Fixture, "dishwasher", 1, false),
-            ("Pajisje shtëpiake", "Aspirator", "ASP", "copë", Basis.Fixture, "hood", 1, false),
-            ("Pajisje shtëpiake", "Lavatriçe", "LR", "copë", Basis.Fixture, "washing_machine", 1, false),
-            ("Të tjera", "Ashensor", "", "copë", Basis.Manual, "", 1, true),
-            ("Të tjera", "Gërmim dhe themele", "", "m³", Basis.Manual, "", 1, true),
-        ];
-        return items.Select((i, n) => ("INSERT INTO catalog (id, company_id, category, name, symbol, unit, basis, match, norm, active, position, work) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    private static readonly (string Category, string Name, string Symbol, string Unit, string Basis, string Match, decimal? Norm, bool Active)[] Items =
+    [
+        ("Konstruksioni", "Beton për pllaka, shtylla e trarë", "", "m³", Basis.GrossArea, "", null, true),
+        ("Konstruksioni", "Shufra metalike (armaturë)", "", "kg", Basis.GrossArea, "", null, true),
+        ("Konstruksioni", "Kallëpe (punë dhe material)", "", "m²", Basis.GrossArea, "", null, true),
+        ("Muret", "Blloka për mure", "", "m³", Basis.WallVolume, "", 1, true),
+        ("Muret", "Punë muratori", "", "m²", Basis.WallArea, "", 1, true),
+        ("Muret", "Suvatim", "", "m²", Basis.WallFinish, "", 1, true),
+        ("Përfundimet", "Ngjyrosje e mureve", "", "m²", Basis.WallFinish, "dry", 1, true),
+        ("Përfundimet", "Pllaka muri në banjo", "", "m²", Basis.WallFinish, "wet", 1, true),
+        ("Përfundimet", "Estrih", "", "m²", Basis.FloorArea, "", 1, true),
+        ("Përfundimet", "Parket / laminat", "", "m²", Basis.FloorArea, "dry", 1, true),
+        ("Përfundimet", "Pllaka dyshemeje në banjo", "", "m²", Basis.FloorArea, "wet", 1, true),
+        ("Përfundimet", "Ngjyrosje e tavanit", "", "m²", Basis.CeilingArea, "", 1, true),
+        ("Dyer dhe dritare", "Derë", "", "copë", Basis.Door, "", 1, true),
+        ("Dyer dhe dritare", "Dritare (me montim)", "", "m²", Basis.WindowArea, "", 1, true),
+        ("Sanitare", "WC (tualet)", "WC", "copë", Basis.Fixture, "toilet", 1, true),
+        ("Sanitare", "Lavaman", "LAV", "copë", Basis.Fixture, "washbasin", 1, true),
+        ("Sanitare", "Dush", "DUSH", "copë", Basis.Fixture, "shower", 1, true),
+        ("Sanitare", "Vaskë", "VASK", "copë", Basis.Fixture, "bathtub", 1, true),
+        ("Sanitare", "Bide", "BIDE", "copë", Basis.Fixture, "bidet", 1, true),
+        ("Sanitare", "Pisoar", "PIS", "copë", Basis.Fixture, "urinal", 1, true),
+        ("Sanitare", "Lavaman dopio", "LAV2", "copë", Basis.Fixture, "double_washbasin", 1, true),
+        ("Sanitare", "Dush këndor", "", "copë", Basis.Fixture, "corner_shower", 1, true),
+        ("Sanitare", "Vaskë këndore", "", "copë", Basis.Fixture, "corner_bathtub", 1, true),
+        ("Sanitare", "Dollap banjoje", "", "copë", Basis.Fixture, "bathroom_cabinet", 1, true),
+        ("Sanitare", "Sifon dyshemeje", "SIFON", "copë", Basis.Fixture, "floor_drain", 1, true),
+        ("Sanitare", "Bojler", "BOJ", "copë", Basis.Fixture, "water_heater", 1, true),
+        ("Kuzhina", "Banak kuzhine", "BK", "copë", Basis.Fixture, "kitchen_counter", 1, true),
+        ("Kuzhina", "Lavapjatë", "LP", "copë", Basis.Fixture, "kitchen_sink", 1, true),
+        ("Kuzhina", "Ishull kuzhine", "ISHULL", "copë", Basis.Fixture, "kitchen_island", 1, true),
+        ("Kuzhina", "Dollap i varur kuzhine", "", "copë", Basis.Fixture, "wall_cabinet", 1, true),
+        ("Kuzhina", "Dollap i lartë kuzhine", "", "copë", Basis.Fixture, "tall_cabinet", 1, true),
+        ("Elektrike", "Pikë ndriçimi", "", "copë", Basis.Fixture, "light", 1, true),
+        ("Elektrike", "Prizë", "", "copë", Basis.Fixture, "socket", 1, true),
+        ("Elektrike", "Çelës drite", "", "copë", Basis.Fixture, "switch", 1, true),
+        ("Elektrike", "Pikë ndriçimi në mur", "", "copë", Basis.Fixture, "wall_light", 1, true),
+        ("Elektrike", "Prizë dyshe", "", "copë", Basis.Fixture, "double_socket", 1, true),
+        ("Elektrike", "Çelës dysh", "", "copë", Basis.Fixture, "double_switch", 1, true),
+        ("Elektrike", "Prizë TV", "TV", "copë", Basis.Fixture, "tv_socket", 1, true),
+        ("Elektrike", "Prizë interneti", "NET", "copë", Basis.Fixture, "network_socket", 1, true),
+        ("Elektrike", "Interfon", "INTERF", "copë", Basis.Fixture, "intercom", 1, true),
+        ("Elektrike", "Detektor tymi", "", "copë", Basis.Fixture, "smoke_detector", 1, true),
+        ("Elektrike", "Kuadër elektrik", "KE", "copë", Basis.Fixture, "electrical_panel", 1, true),
+        ("Ngrohja", "Radiator", "RAD", "copë", Basis.Fixture, "radiator", 1, true),
+        ("Ngrohja", "Radiator peshqirësh", "", "copë", Basis.Fixture, "towel_radiator", 1, true),
+        ("Ngrohja", "Kolektor ngrohjeje", "KOLEKT", "copë", Basis.Fixture, "heating_manifold", 1, true),
+        ("Ngrohja", "Termostat", "TERM", "copë", Basis.Fixture, "thermostat", 1, true),
+        ("Ngrohja", "Oxhak", "OXHAK", "copë", Basis.Fixture, "fireplace", 1, true),
+        ("Ngrohja", "Kondicioner", "AC", "copë", Basis.Fixture, "air_conditioner", 1, true),
+        ("Ngrohja", "Kaldajë", "KAL", "copë", Basis.Fixture, "boiler", 1, true),
+        ("Pajisje shtëpiake", "Sobë / pianurë", "", "copë", Basis.Fixture, "stove", 1, false),
+        ("Pajisje shtëpiake", "Furrë", "", "copë", Basis.Fixture, "oven", 1, false),
+        ("Pajisje shtëpiake", "Frigorifer", "FRIGO", "copë", Basis.Fixture, "fridge", 1, false),
+        ("Pajisje shtëpiake", "Pjatalarëse", "PL", "copë", Basis.Fixture, "dishwasher", 1, false),
+        ("Pajisje shtëpiake", "Aspirator", "ASP", "copë", Basis.Fixture, "hood", 1, false),
+        ("Pajisje shtëpiake", "Lavatriçe", "LR", "copë", Basis.Fixture, "washing_machine", 1, false),
+        ("Ngrohja", "Ventilim", "VENT", "copë", Basis.Fixture, "ventilation", 1, true),
+        ("Pajisje shtëpiake", "Tharëse rrobash", "THAR", "copë", Basis.Fixture, "dryer", 1, false),
+        ("Pajisje shtëpiake", "Mikrovalë", "MIKRO", "copë", Basis.Fixture, "microwave", 1, false),
+        ("Të tjera", "Ashensor", "", "copë", Basis.Manual, "", 1, true),
+        ("Të tjera", "Gërmim dhe themele", "", "m³", Basis.Manual, "", 1, true),
+    ];
+
+    internal static IEnumerable<(string Sql, object?[] Args)> Seed(Guid companyId) =>
+        Items.Select((i, n) => ("INSERT INTO catalog (id, company_id, category, name, symbol, unit, basis, match, norm, active, position, work) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             new object?[] { Guid.NewGuid(), companyId, i.Category, i.Name, i.Symbol, i.Unit, i.Basis, i.Match, i.Norm, i.Active, n, i.Name.StartsWith("Punë", StringComparison.Ordinal) || i.Name.StartsWith("Kallëpe", StringComparison.Ordinal) || i.Name.StartsWith("Gërmim", StringComparison.Ordinal) }));
+
+    /// <summary>
+    /// Gives companies that registered earlier the fixtures the plans learned since: one they have no item for would
+    /// stand in the cost as not in the catalog. No price, and no symbol where the company already uses it.
+    /// </summary>
+    public async Task UpgradeAsync(CancellationToken ct)
+    {
+        foreach (var (i, n) in Items.Select((i, n) => (i, n)).Where(x => x.i.Basis == Basis.Fixture))
+        {
+            await db.ExecuteAsync("""
+                INSERT INTO catalog (id, company_id, category, name, symbol, unit, basis, match, norm, active, position)
+                SELECT gen_random_uuid(), c.id, $1, $2, CASE WHEN EXISTS (SELECT FROM catalog s WHERE s.company_id = c.id AND lower(s.symbol) = lower($3)) THEN '' ELSE $3 END, $4, $5, $6, $7, $8, $9
+                FROM companies c WHERE NOT EXISTS (SELECT FROM catalog o WHERE o.company_id = c.id AND o.basis = $5 AND o.match = $6)
+                """, ct, i.Category, i.Name, i.Symbol, i.Unit, i.Basis, i.Match, i.Norm, i.Active, n);
+        }
     }
 }

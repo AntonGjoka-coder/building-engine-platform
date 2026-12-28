@@ -46,6 +46,7 @@ builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = maxUpload + 
 
 var app = builder.Build();
 await DatabaseStart.RunAsync(() => app.Services.GetRequiredService<Db>().MigrateAsync(CancellationToken.None), app.Logger);
+await new Catalog(app.Services.GetRequiredService<Db>()).UpgradeAsync(CancellationToken.None);
 
 app.UseForwardedHeaders();
 app.UseExceptionHandler();
