@@ -28,6 +28,12 @@ their project, then passes them on to the Platform, which has no sign-in of its 
   project's overhead, reserve and VAT (18 % until changed; catalog prices are without it). Cost and shopping list come as
   PDF and Excel.
 - A buyer's package puts better items in place of standard ones; its price is the difference plus the company's markup.
+- Photos belong to a building, to some of its apartments, or to a person's ad. The browser sends each twice, large and
+  small; the server takes JPEG, PNG and WebP by their content. Clients get only those of what is published.
+- A client asks to `reserve` or `buy` a free apartment. It stays free until the company confirms; then it is reserved, with
+  the buyer and a last day. Nothing is paid here.
+- A person without a company registers with `person: true` and gets up to 10 ads (`/ads`, `/public/ads`), out at once. The
+  contact is only on the ad's own page, not in the list.
 - `GET /public/apartments` lists the published apartments of all companies. A buyer's name is never in what clients get.
 - A client's request holds the changed layout; the team answers each change `yes`, `ask` or `no` with a price, and the
   client can accept once none is left at `ask`.
